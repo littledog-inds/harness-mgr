@@ -227,6 +227,19 @@ test('classifyExecutionMode classifies sandboxable live installs vs GUI/manual/s
   assert.equal(extractPackageManagerLookupSpec({ defaultInstall: { cmd: 'npm', args: ['i', '-g', 'x'] } }).manager, 'none');
 });
 
+test('Discovery QA blocks Cline self-updates even when the host enables them (#1490)', () => {
+  for (const [platform, isWsl] of [['darwin', false], ['win32', false], ['linux', false], ['linux', true]]) {
+    const cline = loadDiscoverCatalogForPlatform({ platform, isWsl }).find((item) => item.id === 'cline');
+    assert.equal(cline?.qaCategory, 'harnesses');
+    const layout = buildSandboxLayout(platform === 'win32' ? 'C:\\Temp\\qa' : '/tmp/qa', { platform });
+    const hostEnv = { CLINE_NO_AUTO_UPDATE: '0', cline_no_auto_update: '0' };
+    const env = buildSandboxEnv(layout, { platform, hostEnv });
+    assert.equal(env.CLINE_NO_AUTO_UPDATE, '1', platform);
+    assert.equal(env.cline_no_auto_update, undefined);
+    assert.equal(hostEnv.CLINE_NO_AUTO_UPDATE, '0');
+  }
+});
+
 test('buildSandboxEnv isolates all tool/state directories and strips host secrets across POSIX and Windows', () => {
   const hostEnv = {
     HOME: '/Users/realperson',

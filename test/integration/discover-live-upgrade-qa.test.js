@@ -135,11 +135,11 @@ test('offline CLI plans filter before sharding, write private JSON and never sta
   assert.equal(parseUpgradeArgs([]).maxAgeReleases, 1);
 });
 
-function observation(expected = prior) {
+function observation(expected = prior, item = codex) {
   const entry = {
-    id: 'codex', installed: true, inPath: true, installedVersion: expected, latestVersion: current,
+    id: item.id, installed: true, inPath: true, installedVersion: expected, latestVersion: current,
     updateStatus: expected === current ? 'up-to-date' : 'outdated', duplicates: [],
-    updateAction: { cmd: 'npm', args: ['install', '-g', '@openai/codex@latest'] },
+    updateAction: { cmd: 'npm', args: ['install', '-g', item.latestSource.pkg + '@latest'] },
   };
   return { id: entry.id, expected, current, entry, discover: [], preview: buildSingleUpdatePreview(entry, { checkOnly: true }) };
 }
@@ -166,18 +166,23 @@ test('oracle rejects false current, manual, stale, missing, malformed, off-PATH 
 const success = (json = null, stdout = '') => ({ json, code: 0, timedOut: false, stdout, stderr: '' });
 
 // Install a real local package layout. Neither npm nor an upstream executable runs in these tests.
-function seedCodex(layout, version, first) {
-  const pkg = path.join(layout.npmModules, '@openai', 'codex');
+function seedHarness(layout, version, first, item) {
+  const { id, latestSource: { pkg: name } } = item;
+  const pkg = path.join(layout.npmModules, name);
   const script = path.join(pkg, 'cli.js');
-  writeFileAtomic(path.join(pkg, 'package.json'), JSON.stringify({ name: '@openai/codex', version, bin: { codex: 'cli.js' } }));
-  writeFileAtomic(script, `#!/usr/bin/env node\nconsole.log("codex-cli ${version}");\n`, { mode: 0o700 });
-  const shim = path.join(layout.npmBin, win ? 'codex.cmd' : 'codex');
-  if (first && win) writeFileAtomic(shim, '@echo off\r\nnode "%~dp0\\node_modules\\@openai\\codex\\cli.js" %*\r\n');
+  writeFileAtomic(path.join(pkg, 'package.json'), JSON.stringify({ name, version, bin: { [id]: 'cli.js' } }));
+  // Cline can start a detached npm update even on --version. Record the attempt synchronously.
+  const autoUpdate = id === 'cline'
+    ? "if (process.env.CLINE_NO_AUTO_UPDATE !== '1') require('node:fs').mkdirSync('self-update', { recursive: true });"
+    : '';
+  writeFileAtomic(script, `#!/usr/bin/env node\n${autoUpdate}\nconsole.log("${id}-cli ${version}");\n`, { mode: 0o700 });
+  const shim = path.join(layout.npmBin, win ? id + '.cmd' : id);
+  if (first && win) writeFileAtomic(shim, `@echo off\r\nnode "%~dp0${path.relative(layout.npmBin, script)}" %*\r\n`);
   else if (first) fs.symlinkSync(script, shim);
   return shim;
 }
 
-function fixture(fault = '') {
+function fixture(fault = '', item = codex) {
   const calls = [];
   const roots = new Set();
   const environments = [];
@@ -190,11 +195,11 @@ function fixture(fault = '') {
     roots.add(layout.root);
     environments.push({ env, cwd });
     const version = upgraded && fault !== 'noop' ? current : prior;
-    const { entry } = observation(version);
+    const { entry } = observation(version, item);
     if (!activePath) {
       calls.push(['seed', ...args]);
       if (fault === 'timeout') return { ...success(), timedOut: true };
-      activePath = seedCodex(layout, prior, true);
+      activePath = seedHarness(layout, prior, true, item);
       if (fault === 'escape') {
         fs.unlinkSync(activePath);
         fs.symlinkSync(process.execPath, activePath);
@@ -204,7 +209,9 @@ function fixture(fault = '') {
     if (file !== process.execPath || !args[0]?.endsWith('hm.js')) {
       calls.push(['probe', ...args]);
       if (fault === 'stale' && upgraded) return success(null, prior);
-      return runSubprocess(file, args, opts);
+      const result = await runSubprocess(file, args, opts);
+      if (fs.existsSync(path.join(cwd, 'self-update'))) calls.push(['self-update']);
+      return result;
     }
     calls.push(args.slice(1));
     entry.activePath = activePath;
@@ -212,7 +219,7 @@ function fixture(fault = '') {
       if (fault === 'bad-status') return success(null);
       if (fault === 'real') {
         const res = await runSubprocess(file, [...args, '--offline'], opts);
-        const scanned = res.json?.harnesses?.find((h) => h.id === 'codex');
+        const scanned = res.json?.harnesses?.find((h) => h.id === item.id);
         // Supply only the network fields that offline status lacks.
         if (scanned) {
           scannedAction = scanned.updateAction;
@@ -224,7 +231,7 @@ function fixture(fault = '') {
     }
     if (args[1] === 'discover') {
       if (fault === 'real') return runSubprocess(file, [...args, '--offline'], opts);
-      return success(fault === 'visible' ? [{ id: 'codex', alreadyInstalled: false }] : []);
+      return success(fault === 'visible' ? [{ id: item.id, alreadyInstalled: false }] : []);
     }
     if (args.includes('--check')) {
       if (scannedAction) entry.updateAction = scannedAction;
@@ -236,7 +243,7 @@ function fixture(fault = '') {
     if (fault === 'exception') throw new Error('private diagnostic');
     if (fault === 'failure') return { ...success(), code: 1 };
     if (fault === 'bad-update') return success({ ok: true, id: 'other' });
-    if (fault !== 'noop') seedCodex(layout, current, false);
+    if (fault !== 'noop') seedHarness(layout, current, false, item);
     if (fault === 'duplicate') {
       const extra = path.join(layout.localBin, path.basename(activePath));
       if (win) fs.copyFileSync(activePath, extra);
@@ -270,6 +277,20 @@ test('isolated downlevel -> outdated -> hm update -> current exercises real offl
     ['update', 'codex', '--check', '--json']];
   assert.deepEqual(f.calls.slice(1).filter(([c]) => c !== 'probe'), [...checks, ['update', 'codex', '--json'], ...checks]);
   assert.equal(f.calls.filter(([c]) => c === 'probe').length, 2);
+});
+
+test('Cline probes leave the upgrade to hm before and after the version change (#1490)', async () => {
+  const cline = catalog.find((item) => item.id === 'cline');
+  const f = fixture('real', cline);
+  const result = await exerciseUpgrade(cline, f);
+  assert.equal(result.status, 'passed', result.reason);
+  assert.equal(f.calls.some(([cmd]) => cmd === 'self-update'), false);
+  assert.equal(f.calls.filter(([cmd]) => cmd === 'probe').length, 2);
+  assert.deepEqual(f.calls.filter(([cmd]) => cmd === 'update'), [
+    ['update', 'cline', '--check', '--json'],
+    ['update', 'cline', '--json'],
+    ['update', 'cline', '--check', '--json'],
+  ]);
 });
 
 test('lifecycle fails closed on detection, process, update, and shim regressions and always cleans up', async () => {
