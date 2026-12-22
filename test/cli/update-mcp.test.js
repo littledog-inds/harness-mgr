@@ -43,7 +43,7 @@ function fixture(t) {
   else fs.symlinkSync(script, launcher);
   const write = (version, name = pkg) => fs.writeFileSync(manifest, JSON.stringify({ name, version, bin: { [command]: 'index.js' } }));
   write('1.0.0');
-  const env = { HM_SANDBOX_ROOT: root, HM_SANDBOX_PROBES: '1', PATH: bin };
+  const env = { HM_SANDBOX_ROOT: root, HM_SANDBOX_PROBES: '1', PATH: bin, HM_DISABLE_HOST_DISCOVERY: '0' };
   for (const [key, value] of Object.entries(env)) {
     const old = process.env[key];
     t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
@@ -150,6 +150,45 @@ test('#1493 an unrelated or redirected bin is not evidence of ownership', async 
   }
 });
 
+test('#1493 npm updates use the checked physical prefix even through a directory link', async t => {
+  const { root, prefix } = fixture(t);
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(prefix, alias, win ? 'junction' : 'dir');
+  process.env.PATH = win ? alias : path.join(alias, 'bin');
+  const [row] = await scan();
+  assert.equal(row.installRoot, prefix);
+  assert.equal(row.updateAction.args[3], prefix);
+});
+
+test('#1493 an earlier relative PATH entry shadows a global npm server', async t => {
+  const { root, bin } = fixture(t);
+  const tools = path.join(root, 'tools');
+  fs.mkdirSync(tools);
+  fs.writeFileSync(path.join(tools, command + (win ? '.cmd' : '')), 'unrelated', { mode: 0o755 });
+  const cwd = process.cwd();
+  try {
+    process.chdir(tools);
+    delete process.env.HM_SANDBOX_ROOT;
+    process.env.PATH = '.' + path.delimiter + bin;
+    assert.deepEqual(await scan(), []);
+    process.env.PATH = bin;
+    assert.equal((await scan()).length, 1);
+  } finally {
+    process.chdir(cwd);
+  }
+});
+
+test('#1493 Windows extension order respects PATHEXT and rejects non-command suffixes', async t => {
+  const { findMcpLauncher } = await import('../../src/update-mcp.js');
+  const { root } = fixture(t);
+  const bat = path.join(root, command + '.bat');
+  const cmd = path.join(root, command + '.cmd');
+  for (const file of [bat, cmd]) fs.writeFileSync(file, '', { mode: 0o755 });
+  assert.equal(findMcpLauncher(command, [root], null, '.BAT;.CMD'), bat);
+  assert.equal(findMcpLauncher(command, [root], null, '.CMD;.BAT'), cmd);
+  assert.equal(findMcpLauncher(command, [root], null, '.bad/../../foo;.BAT;.CMD'), bat);
+});
+
 test('#1493 Windows npm shims must invoke the declared bin, including with CRLF', async () => {
   const { matchesMcpShim } = await import('../../src/update-mcp.js');
   const tail = '\\node_modules\\' + pkg.replace('/', '\\') + '\\dist\\index.js';
@@ -160,6 +199,14 @@ test('#1493 Windows npm shims must invoke the declared bin, including with CRLF'
     assert.equal(match('endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & ' + call), true);
     assert.equal(match('rem ' + call), false);
     assert.equal(match('echo ' + call), false);
+    assert.equal(match('exit /b 0\r\n' + call), false);
+    assert.equal(match('goto elsewhere\r\n' + call), false);
+    assert.equal(match(call + '\r\nother.exe'), false);
+    const head = ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL',
+      'CALL :find_dp0', '', 'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (',
+      '  SET "_prog=node"', '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', ''].join('\r\n');
+    assert.equal(match(head + '\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & ' + call), true);
+    assert.equal(match(head.replace('_prog=node', '_prog=other') + '\r\n' + call), false);
     assert.equal(match(call.replace('"%_prog%"', 'other.exe')), false);
     assert.equal(match(call.replace('index.js', 'other.js')), false);
     assert.equal(match(call.replace('dist', '..')), false);

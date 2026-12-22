@@ -3,28 +3,50 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { validateMcpCatalogConfig } from './mcp-catalog-config.js';
-import { findExecutableInDirs, isEntrySupportedInEnvironment } from './discover.js';
+import { isEntrySupportedInEnvironment } from './discover.js';
 import { isRemoteUncPath } from './ecosystem/shared.js';
-import { isPathInsideDir, readRegularFileNoFollowSafe, realpathSafe } from './fs-safe.js';
+import { getWinPathExts, isExecutableFile, isPathInsideDir, readRegularFileNoFollowSafe, realpathSafe } from './fs-safe.js';
 import { collectExcludedCheckoutDirs, isPathInsideExcludedCheckout } from './mux/detect.js';
 import { IS_WIN } from './platform.js';
 import { isValidSemver } from './project-manifest.js';
 import { getActiveRegistry } from './registry.js';
-import { getSandboxProbeGuard } from './sandbox-probes.js';
+import { getSandboxProbeGuard, isSandboxBlockedStub } from './sandbox-probes.js';
 import { resolveUpdateAction, sanitizeNpmPkgName } from './scanner.js';
 import { normalizeSafeNpmDir } from './scanner/npm.js';
 import { getPathDirInfo, resolveDiscoveryRoots } from './scanner/paths.js';
 
+// npm's cmd-shim uses a subroutine to determine the prefix, followed by a Node selector.
+const NPM_HEADER = [
+  '@echo off', 'goto start', ':find_dp0', 'set dp0=%~dp0', 'exit /b', ':start', 'setlocal', 'call :find_dp0',
+  'if exist "%dp0%/node.exe" (', 'set "_prog=%dp0%/node.exe"', ') else (', 'set "_prog=node"',
+  'set pathext=%pathext:;.js;=;%', ')',
+].join('\n');
+
 /** npm generates a prefix-relative, quoted .cmd invocation on Windows.
  * @param {string} text @param {string} pkg @param {string} script */
 export function matchesMcpShim(text, pkg, script) {
+  const lines = text.replaceAll('\\', '/').toLowerCase().split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+  const call = (lines.pop() || '').replace(/^endlocal & goto #_undefined_# 2>nul \|\| title %comspec% & /, '');
+  if (lines.length && lines.join('\n') !== NPM_HEADER && lines.join('\n') !== '@echo off') return false;
+  const args = call.replace(/^@?(?:"%_prog%"|node(?:\.exe)?) +/, '');
   const tail = '/node_modules/' + pkg + '/' + script;
-  const lines = text.replaceAll('\\', '/').toLowerCase().split(/\r?\n/);
-  return lines.some(line => {
-    const call = line.trim().replace(/^endlocal & goto #_undefined_# 2>nul \|\| title %comspec% & /, '');
-    const args = call.replace(/^@?(?:"%_prog%"|node(?:\.exe)?) +/, '');
-    return args !== call && ['%~dp0', '%dp0%'].some(base => args === '"' + base + tail.toLowerCase() + '" %*');
-  });
+  return args !== call && ['%~dp0', '%dp0%'].some(base => args === '"' + base + tail.toLowerCase() + '" %*');
+}
+
+/** Preserve the first executable, even if npm does not own it.
+ * @param {string} command @param {string[]} dirs @param {ReturnType<typeof getSandboxProbeGuard>} guard
+ * @param {string|null} [pathExt] */
+export function findMcpLauncher(command, dirs, guard, pathExt = IS_WIN ? process.env.PATHEXT : null) {
+  const exts = pathExt === null ? [] : getWinPathExts(pathExt).filter(ext => /^\.[a-z0-9]+$/.test(ext));
+  const suffixes = exts.some(ext => command.toLowerCase().endsWith(ext)) ? [''] : [...exts, ''];
+  for (const dir of dirs) {
+    for (const ext of suffixes) {
+      const file = path.join(dir, command + ext);
+      if (guard && !guard.contains(file)) continue;
+      if (isExecutableFile(file)) return guard && isSandboxBlockedStub(file) ? null : file;
+    }
+  }
+  return null;
 }
 
 /** @param {string} launcher @param {string} pkg @param {string} packageDir
@@ -56,7 +78,7 @@ function npmTarget(entry, command, pkg, launcher, guard, excluded) {
   const manifest = path.join(packageDir, 'package.json');
   // Reject linked packages, scopes and manifests, even if they resolve elsewhere inside the sandbox.
   if ((guard && !guard.contains(manifest)) || realpathSafe(manifest) !== manifest) return null;
-  const owner = { source: 'npm', packageManager: 'npm', npmPackage: pkg, npmPrefix: prefix, packageDir };
+  const owner = { source: 'npm', packageManager: 'npm', npmPackage: pkg, npmPrefix: realPrefix, packageDir };
   const { raw } = readRegularFileNoFollowSafe(manifest, { maxBytes: 512 * 1024, skipTruncated: true });
   if (!raw) return null;
   let data;
@@ -72,13 +94,15 @@ function npmTarget(entry, command, pkg, launcher, guard, excluded) {
   return {
     id: entry.id, name: entry.name, kind: 'mcp', command, installed: true,
     installedVersion: data.version, latestVersion: null, updateStatus: 'unknown',
-    latestSource: { type: 'npm', pkg }, packageManager: 'npm', packageName: pkg, installRoot: prefix, updateAction,
+    latestSource: { type: 'npm', pkg }, packageManager: 'npm', packageName: pkg, installRoot: realPrefix, updateAction,
   };
 }
 
 export function installedMcpTargets() {
   const { pathDirs } = resolveDiscoveryRoots();
-  const dirs = getPathDirInfo(pathDirs).dirs.filter(dir => path.isAbsolute(dir) && !isRemoteUncPath(dir));
+  const raw = pathDirs ?? (process.env.PATH || process.env.Path || '').split(path.delimiter);
+  const local = raw.map(dir => dir.replace(/^"|"$/g, '')).filter(dir => !isRemoteUncPath(dir));
+  const { dirs } = getPathDirInfo(local.map(dir => path.resolve(dir)));
   if (!dirs.length) return [];
   const sandboxGuard = getSandboxProbeGuard();
   const excluded = collectExcludedCheckoutDirs({}, fs, IS_WIN);
@@ -88,7 +112,7 @@ export function installedMcpTargets() {
     if (!pkg || !isEntrySupportedInEnvironment(entry, 'mcp')) continue;
     const command = validateMcpCatalogConfig(entry.mcpConfig).value?.command;
     if (!command) continue;
-    const launcher = findExecutableInDirs(command, dirs, { sandboxGuard });
+    const launcher = findMcpLauncher(command, dirs, sandboxGuard);
     if (!launcher) continue;
     const target = npmTarget(entry, command, pkg, launcher, sandboxGuard, excluded);
     if (target) targets.push(target);
