@@ -472,9 +472,15 @@ test('#1494 Windows MCP ownership requires a standard shim to the exact declared
   const shim = writePackage(item, layout, prior, '', true);
   const version = () => readMcpNpmVersion(pkg, item.npmPkg, item.mcpConfig.command, shim, true);
   assert.equal(version(), prior);
-  const alias = path.join(root, 'alias');
+  const alias = path.join(root, 'links', 'alias');
+  fs.mkdirSync(path.dirname(alias));
   fs.symlinkSync(npmBin, alias, win ? 'junction' : 'dir');
-  assert.equal(readMcpNpmVersion(pkg, item.npmPkg, item.mcpConfig.command, path.join(alias, path.basename(shim)), true), prior);
+  const viaAlias = () => readMcpNpmVersion(pkg, item.npmPkg, item.mcpConfig.command, path.join(alias, path.basename(shim)), true);
+  assert.equal(viaAlias(), prior);
+  const rel = path.relative(npmBin, path.join(pkg, 'cli.js'));
+  writeFileAtomic(shim, formatWindowsNpmCmdShim(path.join('..', 'prefix', rel)));
+  assert.equal(version(), prior);
+  assert.equal(viaAlias(), null);
   const other = path.join(pkg, 'other.js');
   writeFileAtomic(other, 'throw new Error()');
   writeFileAtomic(shim, formatWindowsNpmCmdShim(path.relative(npmBin, other)));

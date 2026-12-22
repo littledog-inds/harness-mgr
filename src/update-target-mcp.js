@@ -32,11 +32,10 @@ export function readMcpNpmVersion(packageDir, pkg, command, launcher, isWin = IS
   const script = path.join(packageDir, entry);
   if (realpathSafe(script) !== script) return null;
   if (isWin && !lstatSafe(launcher)?.isFile()) return null;
-  // Resolve prefix aliases before interpreting the Windows shim's relative script.
-  const realLauncher = realpathSafe(launcher);
-  if (!realLauncher) return null;
-  const target = isWin ? resolveWindowsNpmNodeShim(realLauncher, fs, { forOwnership: true }) : realLauncher;
-  return target === script ? manifest.version : null;
+  // Windows expands %~dp0 from the invoked path. Resolve any '..' before following junctions.
+  const target = isWin ? resolveWindowsNpmNodeShim(launcher, fs, { forOwnership: true }) : launcher;
+  if (!target || (isWin && target !== path.join(path.dirname(launcher), 'node_modules', pkg, entry))) return null;
+  return realpathSafe(target) === script ? manifest.version : null;
 }
 
 export function installedMcpTargets() {
