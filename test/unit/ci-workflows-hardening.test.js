@@ -943,6 +943,27 @@ test('#424, #777, #1087: Windows Node 26 runs in 4 shards with WinGet validation
   assert.ok(flat(block).includes('- name: Validate WinGet manifests (Windows) if: matrix.shard == 1 '));
 });
 
+test('#1466: Windows bounds syntax and lint on shard 1 and runs blocking tests on every shard', () => {
+  for (const block of [jobBlock('test-windows'), jobBlock('node-compat-windows', readWorkflow('nightly-qa.yml'))]) {
+    assert.ok(block.includes('fail-fast: false'));
+    assert.doesNotMatch(block, /continue-on-error|^ +(?:include|exclude|max-parallel):/m);
+    const steps = block.split('\n      - name: ').slice(1);
+    const settings = (command) => {
+      const matches = steps.filter(step => step.includes(command));
+      assert.equal(matches.length, 1, command);
+      return matches[0].split('\n').filter(line => /^ {8}\S/.test(line)).map(line => line.trim());
+    };
+    const once = ['if: matrix.shard == 1', 'timeout-minutes: 5'];
+    const nightly = block.includes('node-compat-windows:');
+    const syntax = nightly ? 'run: *compat-syntax' : 'execFileSync(process.execPath, ["--check", file]';
+    assert.deepEqual(settings(syntax), [...once, nightly ? 'run: *compat-syntax' : 'run: |']);
+    assert.deepEqual(settings('npm run lint'), [...once, 'run: npm run lint']);
+    assert.deepEqual(settings('--test-shard='), [
+      'run: node --test --test-shard=${{ matrix.shard }}/4 --test-concurrency=2',
+    ]);
+  }
+});
+
 test('#758: only Windows PR shard 2 runs the sandbox install/uninstall suite', () => {
   const steps = jobBlock('test-windows').split('\n      - name: ');
   const lifecycle = steps.filter((step) => step.includes('npm run test:e2e:lifecycle'));
@@ -968,8 +989,10 @@ test('#1397: nightly runs Node 26 coverage on Ubuntu and macOS and four Windows 
     assert.ok(block.includes("node-version: '26'"));
     assert.ok(block.includes('fail-fast: false'));
     assert.ok(block.includes('run: npm run lint'));
-    assert.doesNotMatch(block, /continue-on-error|^ +(?:if|exclude|max-parallel):/m);
+    assert.doesNotMatch(block, /continue-on-error|^ +(?:exclude|max-parallel):/m);
   }
+  assert.doesNotMatch(coverage, /^ +if:/m);
+  assert.deepEqual(windows.match(/^ +if:.*$/gm), ['        if: matrix.shard == 1', '        if: matrix.shard == 1']);
   assert.ok(coverage.includes('runs-on: ${{ matrix.os }}'));
   assert.ok(coverage.includes('os: [ubuntu-latest, macos-latest]'));
   assert.ok(coverage.includes('run: npm run test:coverage\n'));

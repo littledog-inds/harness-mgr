@@ -1,6 +1,119 @@
 {
   "schemaVersion": 1,
   "feedId": "hackernews",
-  "updatedAt": "2026-12-16T00:00:00Z",
-  "items": []
+  "updatedAt": "2026-12-21T15:52:42Z",
+  "items": [
+    {
+      "id": "hn-47890841",
+      "name": "Browser Harness – Gives LLM freedom to complete any browser task",
+      "category": "harnesses",
+      "url": "https://github.com/browser-use/browser-harness",
+      "summary": "Show HN: Browser Harness – Gives LLM freedom to complete any browser task (134 points, 66 comments on Hacker News).",
+      "signals": {
+        "points": 134,
+        "comments": 66,
+        "velocity": 0.0089,
+        "showHn": true,
+        "hnUrl": "https://news.ycombinator.com/item?id=47890841"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "HN 134pts"
+    },
+    {
+      "id": "hn-48095686",
+      "name": "SLayer, a semantic layer maintained by your agent",
+      "category": "utilities",
+      "url": "https://github.com/MotleyAI/slayer",
+      "summary": "Show HN: SLayer, a semantic layer maintained by your agent (12 points, 3 comments on Hacker News).",
+      "signals": {
+        "points": 12,
+        "comments": 3,
+        "velocity": 0.0007,
+        "showHn": true,
+        "hnUrl": "https://news.ycombinator.com/item?id=48095686"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "HN 12pts"
+    },
+    {
+      "id": "hn-48727140",
+      "name": "AMA2, messenger built for AI agent",
+      "category": "utilities",
+      "url": "https://news.ycombinator.com/item?id=48727140",
+      "summary": "Show HN: AMA2, messenger built for AI agent (5 points, 1 comments on Hacker News).",
+      "signals": {
+        "points": 5,
+        "comments": 1,
+        "velocity": 0.0004,
+        "showHn": true,
+        "hnUrl": "https://news.ycombinator.com/item?id=48727140"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "HN 5pts"
+    },
+    {
+      "id": "hn-47910885",
+      "name": "Semble – Fast code search for agents with near-transformer accuracy",
+      "category": "utilities",
+      "url": "https://github.com/MinishLab/semble",
+      "summary": "Show HN: Semble – Fast code search for agents with near-transformer accuracy (7 points, 0 comments on Hacker News).",
+      "signals": {
+        "points": 7,
+        "comments": 0,
+        "velocity": 0.0003,
+        "showHn": true,
+        "hnUrl": "https://news.ycombinator.com/item?id=47910885"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "HN 7pts"
+    },
+    {
+      "id": "hn-47682217",
+      "name": "Clify – generate a CLI from any API docs, use it as agent tooling",
+      "category": "utilities",
+      "url": "https://github.com/derrickko/clify",
+      "summary": "Show HN: Clify – generate a CLI from any API docs, use it as agent tooling (5 points, 0 comments on Hacker News).",
+      "signals": {
+        "points": 5,
+        "comments": 0,
+        "velocity": 0.0002,
+        "showHn": true,
+        "hnUrl": "https://news.ycombinator.com/item?id=47682217"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "HN 5pts"
+    },
+    {
+      "id": "hn-44188154",
+      "name": "Cursor v1.0",
+      "category": "mcps",
+      "url": "https://news.ycombinator.com/item?id=44188154",
+      "summary": "Cursor v1.0 (5 points, 2 comments on Hacker News).",
+      "signals": {
+        "points": 5,
+        "comments": 2,
+        "velocity": 0.0001,
+        "showHn": false,
+        "hnUrl": "https://news.ycombinator.com/item?id=44188154"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "HN 5pts"
+    },
+    {
+      "id": "hn-43558035",
+      "name": "OSS Python client for creating MCP capable agents in 6 lines of code",
+      "category": "mcps",
+      "url": "https://github.com/pietrozullo/mcp-use",
+      "summary": "Show HN: OSS Python client for creating MCP capable agents in 6 lines of code (5 points, 2 comments on Hacker News).",
+      "signals": {
+        "points": 5,
+        "comments": 2,
+        "velocity": 0.0001,
+        "showHn": true,
+        "hnUrl": "https://news.ycombinator.com/item?id=43558035"
+      },
+      "vettedCatalogId": null,
+      "sourceBadge": "HN 5pts"
+    }
+  ]
 }

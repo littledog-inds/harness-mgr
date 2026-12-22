@@ -77,7 +77,7 @@ const ITEM_KEYS = Object.freeze([
 const DISALLOWED_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 const SAFE_FEED_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/;
-const SAFE_ITEM_ID_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
+export const SAFE_ITEM_ID_RE = /^[a-z0-9][a-z0-9._-]{0,79}$/i;
 const SAFE_CATALOG_ID_RE = /^[a-z0-9][a-z0-9._-]{0,48}$/i;
 const SAFE_SIGNAL_KEY_RE = /^[A-Za-z0-9_.-]{1,32}$/;
 const ISO_UTC_TIMESTAMP_RE = /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$/;

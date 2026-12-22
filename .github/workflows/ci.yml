@@ -635,6 +635,8 @@ jobs:
           node-version: ${{ matrix.node-version }}
 
       - name: Syntax-check all JS/MJS files
+        if: matrix.shard == 1
+        timeout-minutes: 5
         run: |
           node --input-type=module -e '
           import fs from "node:fs";
@@ -660,6 +662,8 @@ jobs:
           '
 
       - name: Run lint checks
+        if: matrix.shard == 1
+        timeout-minutes: 5
         run: npm run lint
 
       - name: Cross-check Discover against the live host

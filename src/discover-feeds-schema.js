@@ -1,4 +1,5 @@
 import { HM_GITHUB_REPO } from './app-version.js';
+import { SAFE_ITEM_ID_RE } from './feed-schema.js';
 import { isPlainObject } from './json-equal.js';
 
 export { isPlainObject };
@@ -128,7 +129,7 @@ function validateFeedSignals(rawSignals) {
 function validateFeedItem(raw) {
   if (!isPlainObject(raw)) return null;
   const id = typeof raw.id === 'string' ? raw.id.trim() : '';
-  if (!id || !SAFE_ID_RE.test(id) || FORBIDDEN_KEYS.has(id.toLowerCase())) return null;
+  if (!id || !SAFE_ITEM_ID_RE.test(id) || FORBIDDEN_KEYS.has(id.toLowerCase())) return null;
   const name = sanitizeFeedText(raw.name, 80);
   if (!name) return null;
   const url = safeFeedHttpsUrl(raw.url);
@@ -272,12 +273,12 @@ export function formatUnvettedBadge(feedId, opts = {}) {
  */
 export function buildProposeCatalogUrl(item, feedId = null) {
   const name = sanitizeFeedText(item?.name || item?.id || 'tool', 80);
-  const srcFeed = sanitizeFeedText(feedId || item?.sourceFeedId || 'feed', 48);
+  const srcFeed = sanitizeFeedText(feedId || item?.sourceFeedId || 'feed', 49);
   const repo = safeFeedHttpsUrl(item?.repoUrl || item?.homepage || item?.url) || '';
   const summary = sanitizeFeedText(item?.summary || item?.description || '', 180);
   const title = `Catalog proposal: ${name}`;
   const bodyLines = [
-    `Proposing feed item \`${sanitizeFeedText(item?.id || name, 48)}\` from \`${srcFeed}\` for vetted catalog review.`,
+    `Proposing feed item \`${sanitizeFeedText(item?.id || name, 80)}\` from \`${srcFeed}\` for vetted catalog review.`,
     ...(repo ? [`- URL: ${repo}`] : []),
     ...(summary ? [`- Summary: ${summary}`] : []),
   ];
