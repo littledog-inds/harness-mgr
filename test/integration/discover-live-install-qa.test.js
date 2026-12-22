@@ -1248,30 +1248,23 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
   }
   const tmpDir = makeTempDir('hm-disc-qa-proc-');
   const pidFile = path.join(tmpDir, 'detached.pid');
-  const leaderPidFile = path.join(tmpDir, 'leader.pid');
   const replacementPidFile = path.join(tmpDir, 'replacement.pid');
   // Both Node processes need to start and install their signal handlers before SIGTERM.
   const timeoutMs = 3000;
-  const forceKillPid = (pid) => {
-    if (!Number.isInteger(pid) || pid <= 0) return;
-    try {
-      process.kill(-pid, 'SIGKILL');
-    } catch {
-      // Ignore already exited group.
-    }
-    try {
-      process.kill(pid, 'SIGKILL');
-    } catch {
-      // Ignore already exited process.
-    }
-  };
   try {
+    // On a failed snapshot or PID write, detached fixtures stop when the test removes
+    // its directory. Bound their lifetime even if the test process itself crashes.
+    fs.writeFileSync(path.join(tmpDir, 'lifetime.cjs'), `
+      const fs = require('node:fs');
+      setInterval(() => { if (!fs.existsSync(__dirname)) process.exit(0); }, 100);
+      setTimeout(() => process.exit(1), 30_000);
+    `);
     // Case 1: Parent spawns a detached child ignoring SIGTERM; parent exits on SIGTERM while
     // detached child stays alive past grace period.
     const script = `
       const { spawn } = require('node:child_process');
       const fs = require('node:fs');
-      const worker = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'], {
+      const worker = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); require("./lifetime.cjs");'], {
         detached: true,
         stdio: 'ignore',
       });
@@ -1301,14 +1294,13 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
     // and exits immediately; checking `-pgid` liveness must still SIGKILL the replacement worker.
     const pgidScript = `
       const { spawn } = require('node:child_process');
-      const fs = require('node:fs');
       const leaderCode = \`
         const { spawn } = require('node:child_process');
         const fs = require('node:fs');
         process.on('SIGTERM', () => {
           // Model work that needs part of the grace period after SIGTERM.
           Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
-          const rep = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'], {
+          const rep = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); require("./lifetime.cjs");'], {
             detached: false,
             stdio: 'ignore',
           });
@@ -1316,10 +1308,9 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
           rep.unref();
           process.exit(0);
         });
-        setInterval(() => {}, 1000);
+        require("./lifetime.cjs");
       \`;
       const leader = spawn(process.execPath, ['-e', leaderCode], { detached: true, stdio: 'ignore' });
-      fs.writeFileSync(${JSON.stringify(leaderPidFile)}, String(leader.pid));
       leader.unref();
       process.on('SIGTERM', () => process.exit(0));
       setInterval(() => {}, 1000);
@@ -1362,7 +1353,7 @@ command -p ps "$@"
     const intScript = `
       const { spawn } = require('node:child_process');
       const fs = require('node:fs');
-      const worker = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'], {
+      const worker = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); require("./lifetime.cjs");'], {
         detached: true,
         stdio: 'ignore',
       });
@@ -1400,13 +1391,6 @@ command -p ps "$@"
     }
     assert.equal(intAlive, false, `interrupt cleanup must kill tracked detached worker PID ${intPid}`);
   } finally {
-    for (const f of [pidFile, leaderPidFile, replacementPidFile, path.join(tmpDir, 'interrupt.pid')]) {
-      try {
-        forceKillPid(Number(fs.readFileSync(f, 'utf8').trim()));
-      } catch {
-        // File may not exist if test skipped or exited early.
-      }
-    }
     fs.rmSync(tmpDir, { recursive: true, force: true });
   }
 });
