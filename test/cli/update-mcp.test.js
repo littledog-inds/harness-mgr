@@ -212,6 +212,21 @@ test('#1493 reject remote and WSL interop directories before probing relative PA
   assert.equal(mcpPathDir('bin', path.posix, '/opt', true), '/opt/bin');
 });
 
+test('#1493 absolute MCP paths need no cwd and WSL never probes a mount before traversal', async t => {
+  const { mcpPathDir } = await import('../../src/update-mcp.js');
+  const probe = t.mock.method(fs.realpathSync, 'native', () => '/usr/bin');
+  assert.equal(mcpPathDir('../../../usr/bin', path.posix, '/mnt/c/tools', true), null);
+  assert.equal(probe.mock.callCount(), 0);
+  const cwd = t.mock.method(process, 'cwd', () => { throw new Error('removed cwd'); });
+  try {
+    assert.equal(mcpPathDir('/usr/bin', path.posix), '/usr/bin');
+    assert.equal(cwd.mock.callCount(), 0);
+    assert.equal(mcpPathDir('.', path.posix), null);
+  } finally {
+    cwd.mock.restore();
+  }
+});
+
 test('#1493 Windows npm shims must invoke the declared bin, including with CRLF', async () => {
   const { matchesMcpShim } = await import('../../src/update-mcp.js');
   const tail = '\\node_modules\\' + pkg.replace('/', '\\') + '\\dist\\index.js';

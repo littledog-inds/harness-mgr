@@ -36,16 +36,33 @@ export function matchesMcpShim(text, pkg, script) {
 
 /** Reject remote paths both before and after resolving a relative entry.
  * @param {string} entry @param {typeof path} [paths] @param {string} [cwd] @param {boolean} [isWsl] */
-export function mcpPathDir(entry, paths = path, cwd = process.cwd(), isWsl = IS_WSL) {
+export function mcpPathDir(entry, paths = path, cwd, isWsl = IS_WSL) {
   const win = paths.sep === '\\';
   const dir = win ? entry.replace(/^"|"$/g, '') : entry;
   const remote = value => isRemoteUncPath(value) || (isWsl && isWslInteropDir(value, { isWsl }));
   if (remote(dir)) return null;
-  const resolved = paths.resolve(cwd, dir);
+  let absolute = dir;
+  try {
+    if (!paths.isAbsolute(dir)) {
+      const base = cwd ?? process.cwd();
+      if (remote(base)) return null;
+      absolute = win ? paths.resolve(base, dir) : base.replace(/\/$/, '') + '/' + dir;
+    }
+  } catch {
+    return null; // The working directory may no longer exist.
+  }
+  const resolved = paths.normalize(absolute);
   if (remote(resolved)) return null;
   // POSIX resolves symlinks and checks the preceding directory before traversing "..".
   if (!win && dir.split('/').includes('..')) {
-    const physical = realpathSafe(paths.isAbsolute(dir) ? dir : cwd + '/' + dir);
+    if (isWsl) {
+      let prefix = '/';
+      for (const part of absolute.split('/')) {
+        prefix = paths.join(prefix, part);
+        if (remote(prefix)) return null;
+      }
+    }
+    const physical = realpathSafe(absolute);
     return physical && !remote(physical) ? physical : null;
   }
   return resolved;
