@@ -502,7 +502,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    # Allow setup and one full retry if V8 leaves an incomplete coverage file.
+    timeout-minutes: 35
     env:
       NODE_VERSION: '26'
     steps: &coverage-steps

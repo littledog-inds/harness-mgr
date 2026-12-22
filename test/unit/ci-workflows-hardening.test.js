@@ -933,6 +933,12 @@ test('#424, #774, #777, #834: Ubuntu runs Node 26 coverage on non-docs changes a
   ]) assert.ok(macos.split('\n').includes(line), line);
 });
 
+test('#1491: Ubuntu allows setup and a full V8 coverage retry', () => {
+  // Run 51134964218 took 79 seconds to set up and 746 seconds for the first attempt.
+  const minutes = Number(jobBlock('test').match(/^ {4}timeout-minutes: (\d+)$/m)?.[1]);
+  assert.ok(minutes >= 30, 'allow two 13-minute runs plus setup and reporting');
+});
+
 test('#424, #777, #1087: Windows Node 26 runs in 4 shards with WinGet validation on shard 1 on Draft and Ready PRs', () => {
   const block = jobBlock('test-windows');
   assert.ok(block.includes('runs-on: windows-latest'));

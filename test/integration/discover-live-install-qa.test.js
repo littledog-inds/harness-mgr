@@ -1305,6 +1305,8 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
         const { spawn } = require('node:child_process');
         const fs = require('node:fs');
         process.on('SIGTERM', () => {
+          // Model work that needs part of the grace period after SIGTERM.
+          Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 100);
           const rep = spawn(process.execPath, ['-e', 'process.on("SIGTERM", () => {}); setInterval(() => {}, 1000);'], {
             detached: false,
             stdio: 'ignore',
@@ -1320,12 +1322,27 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
       process.on('SIGTERM', () => process.exit(0));
       setInterval(() => {}, 1000);
     `;
-    const res2 = await runSubprocess(process.execPath, ['-e', pgidScript], {
-      env: withoutV8Coverage(),
-      cwd: tmpDir,
-      timeoutMs,
-      termGraceMs: 350,
+    // A slow snapshot must not consume the grace period before SIGTERM is sent.
+    writeFakeBin(tmpDir, 'ps', {
+      script: `#!/bin/sh
+node -e 'Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 550)' || exit 1
+command -p ps "$@"
+`,
     });
+    const originalPath = process.env.PATH;
+    let res2;
+    try {
+      process.env.PATH = [tmpDir, path.dirname(process.execPath), originalPath].join(path.delimiter);
+      res2 = await runSubprocess(process.execPath, ['-e', pgidScript], {
+        env: withoutV8Coverage(),
+        cwd: tmpDir,
+        timeoutMs,
+        termGraceMs: 500,
+      });
+    } finally {
+      if (originalPath === undefined) delete process.env.PATH;
+      else process.env.PATH = originalPath;
+    }
     assert.equal(res2.timedOut, true);
     const repPid = Number(fs.readFileSync(replacementPidFile, 'utf8').trim());
     assert.ok(Number.isInteger(repPid) && repPid > 0);

@@ -14,6 +14,7 @@ import { buildSandboxLayout, loadDiscoverCatalogForPlatform } from '../../script
 import { fileDiscoverIssues, loadReportsFromDir } from '../../scripts/lib/discover-live-issues.mjs';
 import { upgradeReport, upgradeFailures, upgradeMarkdown } from '../../scripts/lib/discover-upgrade-report.mjs';
 import { formatWindowsNpmCmdShim } from '../../scripts/lib/fuzz-monkey-shim-runtime.mjs';
+import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from '../helpers/rm-temp.js';
 
 const win = process.platform === 'win32';
@@ -134,7 +135,7 @@ async function runItem(id, fault = '') {
     };
     if (args.join(' ').includes('--version')) {
       if (fault === 'auto-update') {
-        const result = await runSubprocess(file, args, opts);
+        const result = await runSubprocess(file, args, { ...opts, env: withoutV8Coverage(opts.env) });
         calls.push(result.stdout.trim());
         return result;
       }
@@ -197,11 +198,21 @@ async function runItem(id, fault = '') {
   return { result, calls };
 }
 
-test('Tokenade stays pinned until hm update and reports the new version afterwards', async () => {
-  const { result, calls } = await runItem('util-tokenade', 'auto-update');
-  assert.equal(result.status, 'passed', result.reason);
-  assert.deepEqual(calls.filter((s) => s.startsWith('tokenade ') || s === 'update util-tokenade --json'),
-    ['tokenade ' + prior, 'update util-tokenade --json', 'tokenade ' + current]);
+test('Tokenade stays pinned until hm update and reports the new version afterwards', async (t) => {
+  const coverage = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-tokenade-cov-'));
+  t.after(() => rmTemp(coverage));
+  const previous = process.env.NODE_V8_COVERAGE;
+  try {
+    process.env.NODE_V8_COVERAGE = coverage;
+    const { result, calls } = await runItem('util-tokenade', 'auto-update');
+    assert.equal(result.status, 'passed', result.reason);
+    assert.deepEqual(calls.filter((s) => s.startsWith('tokenade ') || s === 'update util-tokenade --json'),
+      ['tokenade ' + prior, 'update util-tokenade --json', 'tokenade ' + current]);
+    assert.deepEqual(fs.readdirSync(coverage), [], 'the disposable shim must not write parent coverage');
+  } finally {
+    if (previous === undefined) delete process.env.NODE_V8_COVERAGE;
+    else process.env.NODE_V8_COVERAGE = previous;
+  }
 });
 
 for (const id of ids) {
