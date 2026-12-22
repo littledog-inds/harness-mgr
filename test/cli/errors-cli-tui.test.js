@@ -506,6 +506,117 @@ test('footer shows a subtle badge only while unfiled errors exist', () => {
   assert.match(stripAnsi(buildFooter(st, 120)), /(?:\[!\]|!)\s+1 new error\b/);
 });
 
+async function runUpdateModal(run, label = 'Updating GitHub CLI (gh)') {
+  const { RunModalController } = await import('../../src/tui/run-modal-controller.js');
+  const noop = () => {};
+  const state = {};
+  const controller = new RunModalController({
+    state, lifecycle: {}, screen: { render: noop, streamRepaint: { request: noop, cancel: noop } },
+  });
+  await controller.runInModal(label, (onLine, signal) => run(onLine, signal, state), { invalidates: false });
+  return readActivityLog().entries.at(-1);
+}
+
+test('#1436: a silent Windows utility failure keeps the actual exit code in both logs', async () => {
+  const { updateHostHarness } = await import('../../src/updater/actions.js');
+  const item = { id: 'util-gh', kind: 'utility', name: 'GitHub CLI (gh)', updateAction: { cmd: 'winget', args: ['upgrade'] } };
+  for (const code of [-1978335212, 0x8a150015]) {
+    const entry = await runUpdateModal((onLine, signal) => updateHostHarness(item, onLine, {
+      signal, offline: false, platform: 'win32',
+      runCommand: async (_cmd, _args, opts) => {
+        opts.onLine('private stdout', false);
+        opts.onLine('private command', true, { stream: 'meta' });
+        return { ok: false, code };
+      },
+    }));
+    assert.equal(entry.error, `Updating GitHub CLI (gh) failed (exit code ${code})`);
+    const recorded = journal.readErrorJournal().entries.find(e => e.code === `EXIT_${code}`);
+    assert.equal(recorded.message, entry.error);
+    assert.equal(recorded.kind, 'installer');
+    assert.equal(recorded.subcommand, 'update');
+  }
+});
+
+test('#1436: a real child with no stderr records distinct exit codes for the same target', async () => {
+  const { runStreamingCommand } = await import('../../src/updater/runner.js');
+  for (const code of [7, 8]) {
+    await runUpdateModal((onLine, signal) => runStreamingCommand(
+      process.execPath, ['-e', `console.log("private stdout"); process.exitCode = ${code}`], { onLine, signal }
+    ));
+  }
+  const entries = journal.readErrorJournal().entries;
+  for (const code of [7, 8]) {
+    const failure = entries.find(e => e.code === `EXIT_${code}`);
+    assert.equal(failure.message, `Updating GitHub CLI (gh) failed (exit code ${code})`);
+  }
+});
+
+test('#1436: WSL stderr and launch errors are redacted in both logs', async () => {
+  const { updateWslHarness } = await import('../../src/updater/actions.js');
+  const label = 'Updating tool in WSL (test)';
+  const secret = ['ghp', 'x'.repeat(36)].join('_');
+  const entry = await runUpdateModal((onLine, signal) => updateWslHarness(
+    { distro: 'test', updateLabel: 'tool update' }, onLine, {
+      signal, offline: false, wslExe: 'wsl.exe',
+      runCommand: async (_cmd, _args, opts) => {
+        opts.onLine('first error', true);
+        opts.onLine(`access denied token\x1b[31m${secret}\x1b[0m`, true);
+        opts.onLine('  ', true);
+        opts.onLine('private command', true, { stream: 'meta' });
+        return { ok: false, exitCode: 42 };
+      },
+    }
+  ), label);
+  assert.match(entry.error, /failed \(exit code 42\): access denied/);
+  assert.equal(journal.readErrorJournal().entries.find(e => e.code === 'EXIT_42').message, entry.error);
+
+  const spawn = await runUpdateModal(async () => ({ ok: false, code: -1, error: `spawn failed GH_TOKEN=${secret}` }));
+  assert.match(spawn.error, /failed: spawn failed/);
+  for (const file of ['activity.jsonl', 'errors.jsonl']) {
+    assert.ok(!fs.readFileSync(path.join(PROCESS_CONFIG, file), 'utf8').includes(secret));
+  }
+});
+
+test('#1436: batch retries only preserve stderr from failed items', async () => {
+  const { runBatchHarnessUpdates } = await import('../../src/tui/batch-update.js');
+  const runBatch = firstFails => runUpdateModal((onLine, signal, state) => runBatchHarnessUpdates({
+    state, onLine, signal, render: () => {},
+    items: [{ id: 'first' }, { id: 'second' }, { id: 'third' }],
+    guards: [() => false, () => false, () => false],
+    updateHostHarness: async (item, emit) => {
+      if (item.id === 'first') {
+        emit(firstFails ? 'first failed' : 'warning', true);
+        return { ok: !firstFails };
+      }
+      if (item.id === 'second') {
+        emit('temporary error', true);
+        emit('retry', false, { stream: 'meta', isRetryStart: true });
+        return { ok: firstFails };
+      }
+      emit('unrelated warning', true);
+      return { ok: true };
+    },
+  }), 'Update Selected (3)');
+  assert.equal((await runBatch(true)).error, 'Update Selected (3) failed: first failed');
+  assert.equal((await runBatch(false)).error, 'Update Selected (3) failed');
+});
+
+test('#1436: update diagnostics keep the final attempt and ignore non-failures', async () => {
+  const killed = await runUpdateModal(async onLine => {
+    onLine('stale failure', true);
+    onLine('retry', false, { stream: 'meta', isRetryStart: true });
+    return { ok: false, code: null, signal: 'SIGTERM' };
+  });
+  assert.equal(killed.error, 'Updating GitHub CLI (gh) failed (signal SIGTERM)');
+  const before = journal.readErrorJournal().entries;
+  for (const result of [{ ok: true }, { ok: false, cancelled: true }]) {
+    const activity = await runUpdateModal(async () => ({ ...result, code: 130, error: 'ignore' }));
+    assert.equal(activity.outcome, result.ok ? 'ok' : 'cancelled');
+    assert.ok(!activity.error);
+  }
+  assert.deepEqual(journal.readErrorJournal().entries, before);
+});
+
 test('TUI toast dedupe skips only the toast that restates the failure just recorded', async () => {
   const { recordTuiActivity, isRecentTuiFailureToast } = await import('../../src/tui/actions/activity.js');
   const dir = freshDir();
