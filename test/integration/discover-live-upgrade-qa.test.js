@@ -193,7 +193,7 @@ function fixture(fault = '', item = codex) {
     const { env, cwd } = opts;
     const layout = buildSandboxLayout(env.HM_SANDBOX_ROOT);
     roots.add(layout.root);
-    environments.push({ env, cwd });
+    environments.push({ env: { ...env }, cwd });
     const version = upgraded && fault !== 'noop' ? current : prior;
     const { entry } = observation(version, item);
     if (!activePath) {
@@ -285,11 +285,15 @@ test('Cline probes leave the upgrade to hm before and after the version change (
   const result = await exerciseUpgrade(cline, f);
   assert.equal(result.status, 'passed', result.reason);
   assert.equal(f.calls.some(([cmd]) => cmd === 'self-update'), false);
-  assert.equal(f.calls.filter(([cmd]) => cmd === 'probe').length, 2);
-  assert.deepEqual(f.calls.filter(([cmd]) => cmd === 'update'), [
+  for (const { env } of f.environments) assert.equal(env.CLINE_NO_AUTO_UPDATE, '1');
+  const steps = f.calls.filter(([cmd]) => cmd === 'update' || cmd === 'probe');
+  // Windows wraps the probe in cmd.exe, so compare only its position.
+  assert.deepEqual(steps.map((args) => args[0] === 'probe' ? ['probe'] : args), [
     ['update', 'cline', '--check', '--json'],
+    ['probe'],
     ['update', 'cline', '--json'],
     ['update', 'cline', '--check', '--json'],
+    ['probe'],
   ]);
 });
 
