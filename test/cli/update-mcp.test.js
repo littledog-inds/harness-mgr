@@ -206,6 +206,9 @@ test('#1493 Windows extension order respects PATHEXT and rejects non-command suf
 test('#1493 reject remote and WSL interop directories before probing relative PATH entries', async () => {
   const { mcpPathDir } = await import('../../src/update-mcp.js');
   assert.equal(mcpPathDir('.', path.win32, '\\\\server\\share\\tools', false), null);
+  const extended = '\\\\?\\C:\\tools';
+  assert.equal(mcpPathDir(extended, path.win32, '\\\\server\\share\\work', false), extended);
+  assert.equal(mcpPathDir('\\\\?\\UNC\\server\\share', path.win32, 'C:\\tools', false), null);
   assert.equal(mcpPathDir('/tools/npm', path.win32, 'D:/work', false), 'D:\\tools\\npm');
   assert.equal(mcpPathDir('bin', path.win32, 'C:\\tools', false), 'C:\\tools\\bin');
   assert.equal(mcpPathDir('bin', path.posix, '/mnt/c/tools', true), null);
