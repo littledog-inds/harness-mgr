@@ -43,7 +43,8 @@ export function mcpPathDir(entry, paths = path, cwd, isWsl = IS_WSL) {
   if (remote(dir)) return null;
   let absolute = dir;
   try {
-    if (!paths.isAbsolute(dir)) {
+    const fullyQualified = win ? /^[a-z]:[\\/]/i.test(dir) : paths.isAbsolute(dir);
+    if (!fullyQualified) {
       const base = cwd ?? process.cwd();
       if (remote(base)) return null;
       absolute = win ? paths.resolve(base, dir) : base.replace(/\/$/, '') + '/' + dir;

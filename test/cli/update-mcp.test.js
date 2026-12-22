@@ -206,6 +206,7 @@ test('#1493 Windows extension order respects PATHEXT and rejects non-command suf
 test('#1493 reject remote and WSL interop directories before probing relative PATH entries', async () => {
   const { mcpPathDir } = await import('../../src/update-mcp.js');
   assert.equal(mcpPathDir('.', path.win32, '\\\\server\\share\\tools', false), null);
+  assert.equal(mcpPathDir('/tools/npm', path.win32, 'D:/work', false), 'D:\\tools\\npm');
   assert.equal(mcpPathDir('bin', path.win32, 'C:\\tools', false), 'C:\\tools\\bin');
   assert.equal(mcpPathDir('bin', path.posix, '/mnt/c/tools', true), null);
   assert.equal(mcpPathDir('/mnt/d/bin', path.posix, '/opt', true), null);
@@ -216,6 +217,7 @@ test('#1493 absolute MCP paths need no cwd and WSL never probes a mount before t
   const { mcpPathDir } = await import('../../src/update-mcp.js');
   const probe = t.mock.method(fs.realpathSync, 'native', () => '/usr/bin');
   assert.equal(mcpPathDir('../../../usr/bin', path.posix, '/mnt/c/tools', true), null);
+  assert.equal(mcpPathDir('../mnt/c/../../usr/bin', path.posix, '/opt', true), null);
   assert.equal(probe.mock.callCount(), 0);
   const cwd = t.mock.method(process, 'cwd', () => { throw new Error('removed cwd'); });
   try {
