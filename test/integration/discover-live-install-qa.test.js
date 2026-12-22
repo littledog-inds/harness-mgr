@@ -1248,6 +1248,7 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
   }
   const tmpDir = makeTempDir('hm-disc-qa-proc-');
   const pidFile = path.join(tmpDir, 'detached.pid');
+  const leaderPidFile = path.join(tmpDir, 'leader.pid');
   const replacementPidFile = path.join(tmpDir, 'replacement.pid');
   // Both Node processes need to start and install their signal handlers before SIGTERM.
   const timeoutMs = 3000;
@@ -1318,6 +1319,7 @@ test('runSubprocess terminates detached POSIX descendants and replacement worker
         setInterval(() => {}, 1000);
       \`;
       const leader = spawn(process.execPath, ['-e', leaderCode], { detached: true, stdio: 'ignore' });
+      fs.writeFileSync(${JSON.stringify(leaderPidFile)}, String(leader.pid));
       leader.unref();
       process.on('SIGTERM', () => process.exit(0));
       setInterval(() => {}, 1000);
@@ -1398,7 +1400,7 @@ command -p ps "$@"
     }
     assert.equal(intAlive, false, `interrupt cleanup must kill tracked detached worker PID ${intPid}`);
   } finally {
-    for (const f of [pidFile, replacementPidFile, path.join(tmpDir, 'interrupt.pid')]) {
+    for (const f of [pidFile, leaderPidFile, replacementPidFile, path.join(tmpDir, 'interrupt.pid')]) {
       try {
         forceKillPid(Number(fs.readFileSync(f, 'utf8').trim()));
       } catch {
