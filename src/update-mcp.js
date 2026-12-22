@@ -40,6 +40,8 @@ export function mcpPathDir(entry, paths = path, cwd, isWsl = IS_WSL) {
   const win = paths.sep === '\\';
   const dir = win ? entry.replace(/^"|"$/g, '') : entry;
   const remote = value => isRemoteUncPath(value) || (isWsl && isWslInteropDir(value, { isWsl }));
+  // An extended local drive is independent of cwd and must still shadow later PATH entries.
+  if (win && /^[\\/]{2}[?][\\/][a-z]:[\\/]/i.test(dir)) return dir;
   if (remote(dir)) return null;
   let absolute = dir;
   try {
