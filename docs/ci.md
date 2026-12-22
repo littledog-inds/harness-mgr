@@ -295,6 +295,10 @@ The runner selects the oldest of up to two prior stable releases in this example
 It checks the installed version, Discovery visibility, and the update plan before and after `hm update <id>`.
 It also checks each launcher in the sandbox for stale versions.
 
+For npm utilities, the runner checks the installed package name and version first.
+If the catalog explicitly lists no command and the package declares no binaries, the runner reports `unpinnable` with reason `package-only-utility`.
+Without a command, `hm status` cannot detect the utility for an upgrade.
+
 For MCPs and LSPs, the runner checks the sandbox configuration and package launchers.
 The sandbox blocks LSP version probes. For uv language servers, the runner caches the version from `uv pip show` against the launcher signature.
 For skill packs, it compares the catalog skills in both skill directories with the files at each release tag.

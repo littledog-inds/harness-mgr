@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { prepareRemoteSessionDir } from '../helpers/windows-identity.js';
 import path from 'node:path';
 import test from 'node:test';
 import { HARNESS_ADVISOR_CATALOG } from '../../src/advisor.js';
@@ -320,7 +321,7 @@ test('#1475 remote wait --idle and the terminal title track pending backup work'
   const { buildTerminalTabTitle } = await import('../../src/tui/render.js');
   const srv = await startRemoteControlServer({
     state: f.state, getDims: () => ({ cols: 110, rows: 32 }), getLastFrame: () => f.frames.at(-1),
-  }, { sessionDir: fs.mkdtempSync(path.join(f.homeDir, 'ipc-')) });
+  }, { sessionDir: await prepareRemoteSessionDir(fs.mkdtempSync(path.join(f.homeDir, 'ipc-'))) });
   const target = { transport: 'ipc', ipcEndpoint: srv.ipcEndpoint, token: srv.token };
   const gate = Promise.withResolvers();
   const pending = withApplyProgress(f.ctx, 'Restoring backup', () => gate.promise);

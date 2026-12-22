@@ -97,7 +97,13 @@ export function checkPackageShims(item, layout, pin, expected, activePath, previ
     if (key(pkg) !== key(path.join(layout.npmModules, pin.name))) return 'invalid-bin';
     const manifest = JSON.parse(read(pkg, path.join(pkg, 'package.json')));
     if (manifest.name !== pin.name || manifest.version !== expected) return 'stale-package';
-    const mapping = typeof manifest.bin === 'string' ? { [pin.name.split('/').at(-1)]: manifest.bin } : manifest.bin;
+    // Utility status needs a command. Require both the catalog and the installed
+    // manifest to agree before treating a missing launcher as intentional (#1492).
+    const bin = manifest.bin;
+    const noBins = manifest.directories?.bin === undefined && (bin === undefined || isDeepStrictEqual(bin, {}));
+    if (noBins && item.discoverKind === 'utility' && item.checkCmd === null &&
+        !item.altCmds?.length && !item.commands?.length && !command) return 'package-only-utility';
+    const mapping = typeof bin === 'string' ? { [pin.name.split('/').at(-1)]: bin } : bin;
     for (const [name, rel] of Object.entries(mapping || {})) {
       if (!safeName(name) || typeof rel !== 'string' || rel.includes('\\') || rel.includes(':') ||
           path.isAbsolute(rel) || rel.split('/').includes('..')) return 'invalid-bin';

@@ -299,6 +299,7 @@ export async function exerciseUpgrade(item, opts = {}) {
           if (observed !== expected) return { reason: phase + '-stale-package' };
         }
         const problem = checkPackageShims(item, layout, pin, expected, null, previousBins);
+        if (phase === 'before' && problem === 'package-only-utility') return { unpinnable: problem };
         if (problem) return { reason: phase + '-' + problem };
         if (kind === 'lsp' && observed) cacheUvLspVersion(layout, item.checkCmd, observed);
       }
@@ -338,6 +339,7 @@ export async function exerciseUpgrade(item, opts = {}) {
       return { entry, reason: reason && phase + '-' + reason };
     };
     const before = await observe('before', prior);
+    if (before.unpinnable) return { ...base, status: 'unpinnable', reason: before.unpinnable };
     if (before.reason) return fail(before.reason);
     coverage = 'failed-upgrade';
     stage = 'update';
