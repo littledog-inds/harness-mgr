@@ -381,7 +381,7 @@ export const COMMAND_SPECS = [
     name: 'update',
     aliases: [],
     group: 'Core',
-    summary: 'Update hm itself (no argument), one harness, utility, language server, or app, or everything outdated',
+    summary: 'Update hm itself (no argument), one harness, utility, language server, npm MCP server, or app, or everything outdated',
     usage: 'hm update [self|hm] [--check|--dry-run|-n|--apply] [--force|-f] [--yes|-y] [--json|--format <text|json>] | hm update <id>|<kind>:<id>|--all [--dry-run|-n|--check] [--json|--format <text|json>]',
     // safety.js narrows these per route: target updates accept --all, --dry-run, -n, --check, --json, and --format.
     allowedFlags: ['--all', '--dry-run', '-n', '--check', '--apply', '--force', '-f', '--yes', '-y', '--json', '--format'],
@@ -390,7 +390,7 @@ export const COMMAND_SPECS = [
       'hm update', 'hm update --check', 'hm update --dry-run', 'hm update --apply --json',
       'hm update claude', 'hm update --all', 'hm update --all --dry-run', 'hm update --all --check --json',
       'hm update --all -q', 'hm update opencode --json', 'hm update util-node --dry-run',
-      'hm update lsp:pyright', 'hm update app:claude-desktop --json',
+      'hm update lsp:pyright', 'hm update mcp:supabase --check', 'hm update app:claude-desktop --json',
     ],
   },
   {

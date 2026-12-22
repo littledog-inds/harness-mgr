@@ -404,3 +404,90 @@ test('weekly and manual workflow keeps the token out of live upgrade jobs', () =
   assert.match(filing, /issues: write/);
   assert.match(filing, /node scripts\/lib\/discover-upgrade-report\.mjs/);
 });
+
+test('#1494 scan finds only the global npm MCP that owns the active launcher', async (t) => {
+  const { scanExtraUpdateTargets } = await import('../../src/update-target-scan.js');
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm mcp ')));
+  t.after(() => rmTemp(root));
+  const layout = buildSandboxLayout(root);
+  fs.mkdirSync(layout.npmBin, { recursive: true });
+  const item = catalog.find((entry) => entry.id === 'mcp-supabase');
+  const env = { PATH: layout.npmBin, HM_SANDBOX_ROOT: root, HM_SANDBOX_PROBES: '1' };
+  for (const [key, value] of Object.entries(env)) {
+    const old = process.env[key];
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+    process.env[key] = value;
+  }
+  const scan = async () => {
+    const result = await scanExtraUpdateTargets({ kinds: ['mcp'], checkLatest: false });
+    assert.deepEqual(result.failedKinds, []);
+    return result.targets;
+  };
+  writeFileAtomic(layout.claudeConfig, JSON.stringify({ mcpServers: { supabase: { command: 'npx' } } }));
+  assert.deepEqual(await scan(), []);
+  const file = writePackage(item, layout, prior);
+  const [target] = await scan();
+  assert.equal(target?.id, item.id);
+  assert.equal(target.kind, 'mcp');
+  assert.equal(target.installedVersion, prior);
+  assert.deepEqual(target.latestSource, { type: 'npm', pkg: item.npmPkg });
+  assert.deepEqual(target.updateAction.args, ['install', '-g', '--prefix', layout.npmPrefix, item.npmPkg + '@latest']);
+  const local = path.join(layout.work, 'node_modules', '.bin');
+  writeFileAtomic(path.join(local, path.basename(file)), 'checkout launcher', { mode: 0o700 });
+  const cwd = process.cwd();
+  try {
+    process.chdir(layout.work);
+    process.env.PATH = [local, layout.npmBin].join(path.delimiter);
+    assert.deepEqual(await scan(), []);
+  } finally {
+    process.env.PATH = layout.npmBin;
+    process.chdir(cwd);
+  }
+  writePackage(item, layout, current);
+  assert.equal((await scan())[0].installedVersion, current);
+  process.env.HM_SANDBOX_PROBES = '0';
+  assert.deepEqual(await scan(), []);
+  process.env.HM_SANDBOX_PROBES = '1';
+  const manifest = path.join(layout.npmModules, item.npmPkg, 'package.json');
+  const original = JSON.parse(fs.readFileSync(manifest, 'utf8'));
+  for (const change of [{ name: 'other' }, { version: 'invalid' }, { bin: {} },
+    { bin: { [item.mcpConfig.command]: '../cli.js' } }]) {
+    writeFileAtomic(manifest, JSON.stringify({ ...original, ...change }));
+    assert.deepEqual(await scan(), []);
+  }
+  writeFileAtomic(manifest, JSON.stringify(original));
+  fs.unlinkSync(file);
+  writeFileAtomic(file, 'unrelated launcher', { mode: 0o700 });
+  assert.deepEqual(await scan(), []);
+});
+
+test('#1494 Windows MCP ownership requires a standard shim to the exact declared bin', async (t) => {
+  const { readMcpNpmVersion } = await import('../../src/update-target-mcp.js');
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm mcp ')));
+  t.after(() => rmTemp(root));
+  const npmBin = path.join(root, 'prefix');
+  const layout = { npmBin, npmModules: path.join(npmBin, 'node_modules') };
+  const item = catalog.find((i) => i.id === 'mcp-supabase');
+  const pkg = path.join(layout.npmModules, item.npmPkg);
+  const shim = writePackage(item, layout, prior, '', true);
+  const version = () => readMcpNpmVersion(pkg, item.npmPkg, item.mcpConfig.command, shim, true);
+  assert.equal(version(), prior);
+  const alias = path.join(root, 'links', 'alias');
+  fs.mkdirSync(path.dirname(alias));
+  fs.symlinkSync(npmBin, alias, win ? 'junction' : 'dir');
+  const viaAlias = () => readMcpNpmVersion(pkg, item.npmPkg, item.mcpConfig.command, path.join(alias, path.basename(shim)), true);
+  assert.equal(viaAlias(), prior);
+  const rel = path.relative(npmBin, path.join(pkg, 'cli.js'));
+  writeFileAtomic(shim, formatWindowsNpmCmdShim(path.join('..', 'prefix', rel)));
+  assert.equal(version(), prior);
+  assert.equal(viaAlias(), null);
+  const other = path.join(pkg, 'other.js');
+  writeFileAtomic(other, 'throw new Error()');
+  writeFileAtomic(shim, formatWindowsNpmCmdShim(path.relative(npmBin, other)));
+  assert.equal(version(), null);
+  writeFileAtomic(shim, formatWindowsNpmCmdShim(path.relative(npmBin, path.join(pkg, 'cli.js'))));
+  const moved = path.join(npmBin, 'linked');
+  fs.renameSync(pkg, moved);
+  fs.symlinkSync(moved, pkg, win ? 'junction' : 'dir');
+  assert.equal(version(), null);
+});

@@ -1581,7 +1581,7 @@ Uninstall a catalog MCP server, skill pack or skill, utility, LSP, desktop app, 
 \ \ hm uninstall gemini \-n
 .TP
 .B hm update [self|hm] [\-\-check|\-\-dry\-run|\-n|\-\-apply] [\-\-force|\-f] [\-\-yes|\-y] [\-\-json|\-\-format <text|json>] | hm update <id>|<kind>:<id>|\-\-all [\-\-dry\-run|\-n|\-\-check] [\-\-json|\-\-format <text|json>]
-Update hm itself (no argument), one harness, utility, language server, or app, or everything outdated
+Update hm itself (no argument), one harness, utility, language server, npm MCP server, or app, or everything outdated
 .br
 \fBOptions:\fR \-\-all, \-\-dry\-run, \-n, \-\-check, \-\-apply, \-\-force, \-f, \-\-yes, \-y, \-\-json, \-\-format
 .br
@@ -1610,6 +1610,8 @@ Update hm itself (no argument), one harness, utility, language server, or app, o
 \ \ hm update util\-node \-\-dry\-run
 .br
 \ \ hm update lsp:pyright
+.br
+\ \ hm update mcp:supabase \-\-check
 .br
 \ \ hm update app:claude\-desktop \-\-json
 .TP

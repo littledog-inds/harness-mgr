@@ -590,7 +590,8 @@ test('#632 a failed kind scan is never reported as "nothing to update" or "not i
 test('#632 hm update lists update kinds in help and examples', async () => {
   const { findCommandSpec } = await import('../../src/cli/shared.js');
   const spec = findCommandSpec('update');
-  assert.match(spec.summary, /utility, language server, or app/);
+  assert.match(spec.summary, /utility, language server, npm MCP server, or app/);
+  assert.ok(spec.examples.includes('hm update mcp:supabase --check'));
   assert.ok(spec.examples.includes('hm update lsp:pyright'));
   assert.match(fs.readFileSync(path.join(ROOT, 'man', 'hm.1'), 'utf8'), /lsp:pyright/);
 });
@@ -888,4 +889,31 @@ test('#746 --all keeps separate package roots and uses host path case rules', as
     target('npm', '/opt/tools'),
   ];
   assert.deepEqual(uniqueBatchUpdates(owners, 'linux'), owners);
+});
+
+test('#1494 MCP IDs select the npm package for check, update and batch without a config snapshot', async () => {
+  const { cmdUpdate } = await import('../../src/cli/packages.js');
+  const { parseCliArgs, createCliContext } = await import('../../src/cli/shared.js');
+  const mcp = { kind: 'mcp', id: 'mcp-supabase', command: 'mcp-server-supabase', name: 'Supabase MCP',
+    installedVersion: '0.21.0', latestVersion: '0.22.0', updateStatus: 'outdated',
+    updateAction: npmAct('@supabase/mcp-server-supabase') };
+  const updated = [], guards = [];
+  const deps = updateDeps({ extras: [mcp], updated, guards });
+  const run = (...args) => captured(() => cmdUpdate(createCliContext(parseCliArgs(['update', ...args, '--json'])), deps));
+  for (const id of [mcp.id, 'MCP:Supabase', 'mcp:mcp-supabase', mcp.command]) {
+    const preview = await run(id, '--check');
+    assert.ifError(preview.thrown);
+    const plan = JSON.parse(preview.out);
+    assert.equal(plan.kind, 'mcp');
+    assert.equal(plan.id, mcp.id);
+    assert.equal(plan.updateStatus, 'outdated');
+    assert.deepEqual(plan.planned[0].args, mcp.updateAction.args);
+  }
+  assert.deepEqual(updated, []);
+  assert.ifError((await run(mcp.id)).thrown);
+  assert.ifError((await run('--all')).thrown);
+  mcp.updateStatus = 'up-to-date';
+  assert.ifError((await run('--all')).thrown);
+  assert.deepEqual(updated, ['mcp:mcp-supabase', 'mcp:mcp-supabase']);
+  assert.deepEqual(guards, []);
 });
