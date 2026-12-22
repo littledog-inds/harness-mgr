@@ -7,13 +7,14 @@ import { isEntrySupportedInEnvironment } from './discover.js';
 import { isRemoteUncPath } from './ecosystem/shared.js';
 import { getWinPathExts, isExecutableFile, isPathInsideDir, readRegularFileNoFollowSafe, realpathSafe } from './fs-safe.js';
 import { collectExcludedCheckoutDirs, isPathInsideExcludedCheckout } from './mux/detect.js';
-import { IS_WIN } from './platform.js';
+import { isWslInteropDir } from './inventory-cache.js';
+import { IS_WIN, IS_WSL } from './platform.js';
 import { isValidSemver } from './project-manifest.js';
 import { getActiveRegistry } from './registry.js';
 import { getSandboxProbeGuard, isSandboxBlockedStub } from './sandbox-probes.js';
 import { resolveUpdateAction, sanitizeNpmPkgName } from './scanner.js';
 import { normalizeSafeNpmDir } from './scanner/npm.js';
-import { getPathDirInfo, resolveDiscoveryRoots } from './scanner/paths.js';
+import { resolveDiscoveryRoots } from './scanner/paths.js';
 
 // npm's cmd-shim uses a subroutine to determine the prefix, followed by a Node selector.
 const NPM_HEADER = [
@@ -33,12 +34,30 @@ export function matchesMcpShim(text, pkg, script) {
   return args !== call && ['%~dp0', '%dp0%'].some(base => args === '"' + base + tail.toLowerCase() + '" %*');
 }
 
+/** Reject remote paths both before and after resolving a relative entry.
+ * @param {string} entry @param {typeof path} [paths] @param {string} [cwd] @param {boolean} [isWsl] */
+export function mcpPathDir(entry, paths = path, cwd = process.cwd(), isWsl = IS_WSL) {
+  const win = paths.sep === '\\';
+  const dir = win ? entry.replace(/^"|"$/g, '') : entry;
+  const remote = value => isRemoteUncPath(value) || (isWsl && isWslInteropDir(value, { isWsl }));
+  if (remote(dir)) return null;
+  const resolved = paths.resolve(cwd, dir);
+  if (remote(resolved)) return null;
+  // POSIX resolves symlinks and checks the preceding directory before traversing "..".
+  if (!win && dir.split('/').includes('..')) {
+    const physical = realpathSafe(paths.isAbsolute(dir) ? dir : cwd + '/' + dir);
+    return physical && !remote(physical) ? physical : null;
+  }
+  return resolved;
+}
+
 /** Preserve the first executable, even if npm does not own it.
  * @param {string} command @param {string[]} dirs @param {ReturnType<typeof getSandboxProbeGuard>} guard
  * @param {string|null} [pathExt] */
 export function findMcpLauncher(command, dirs, guard, pathExt = IS_WIN ? process.env.PATHEXT : null) {
-  const exts = pathExt === null ? [] : getWinPathExts(pathExt).filter(ext => /^\.[a-z0-9]+$/.test(ext));
-  const suffixes = exts.some(ext => command.toLowerCase().endsWith(ext)) ? [''] : [...exts, ''];
+  const exts = pathExt === null ? [] : pathExt === undefined ? getWinPathExts() :
+    pathExt.toLowerCase().split(';').map(ext => ext.trim()).filter(ext => /^\.[a-z0-9]+$/.test(ext));
+  const suffixes = pathExt === null || exts.some(ext => command.toLowerCase().endsWith(ext)) ? [''] : exts;
   for (const dir of dirs) {
     for (const ext of suffixes) {
       const file = path.join(dir, command + ext);
@@ -100,9 +119,8 @@ function npmTarget(entry, command, pkg, launcher, guard, excluded) {
 
 export function installedMcpTargets() {
   const { pathDirs } = resolveDiscoveryRoots();
-  const raw = pathDirs ?? (process.env.PATH || process.env.Path || '').split(path.delimiter);
-  const local = raw.map(dir => dir.replace(/^"|"$/g, '')).filter(dir => !isRemoteUncPath(dir));
-  const { dirs } = getPathDirInfo(local.map(dir => path.resolve(dir)));
+  const raw = pathDirs ?? (process.env.PATH ?? process.env.Path)?.split(path.delimiter) ?? [];
+  const dirs = [...new Set(raw.map(dir => mcpPathDir(dir)).filter(Boolean))];
   if (!dirs.length) return [];
   const sandboxGuard = getSandboxProbeGuard();
   const excluded = collectExcludedCheckoutDirs({}, fs, IS_WIN);
