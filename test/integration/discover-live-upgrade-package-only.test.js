@@ -31,6 +31,11 @@ test('#1492 only a matching npm library without catalog commands or bins is pack
     assert.equal(check(), 'package-only-utility', platform);
     seed(layout, { bin: {} });
     assert.equal(check(), 'package-only-utility');
+    seed(layout, { directories: { bin: 'tools' } });
+    assert.equal(check(), 'missing-command');
+    seed(layout, { bin: {}, directories: { bin: 'tools' } });
+    assert.equal(check(), 'missing-command');
+    seed(layout);
     for (const fields of [{ checkCmd: 'cli' }, { checkCmd: undefined }, { altCmds: ['cli'] },
       { commands: ['cli'] }, { discoverKind: 'lsp' }, { discoverKind: 'mcp' }]) {
       assert.equal(check(fields), 'missing-command');
@@ -49,7 +54,7 @@ test('#1492 only a matching npm library without catalog commands or bins is pack
 
 test('#1492 live QA checks the installed manifest and reports the coverage gap without filing a bug', async () => {
   const metadata = { 'dist-tags': { latest: current }, versions: { [prior]: {}, [current]: {} } };
-  for (const fault of ['none', 'stale', 'missing', 'install']) {
+  for (const fault of ['none', 'stale', 'missing', 'install', 'launcher']) {
     const calls = [];
     let root;
     let report;
@@ -58,7 +63,10 @@ test('#1492 live QA checks the installed manifest and reports the coverage gap w
       runCmd: async (_file, args, { env }) => {
         calls.push(args.join(' ').replaceAll('"', ''));
         root = env.HM_SANDBOX_ROOT;
-        if (fault !== 'missing') seed(buildSandboxLayout(root), { version: fault === 'stale' ? current : prior });
+        if (fault !== 'missing') seed(buildSandboxLayout(root), {
+          version: fault === 'stale' ? current : prior,
+          directories: fault === 'launcher' ? { bin: 'tools' } : undefined,
+        });
         return { code: fault === 'install' ? 1 : 0, stdout: '', stderr: '', timedOut: false, json: null };
       },
       stdout: (text) => { report = JSON.parse(text); },
@@ -77,7 +85,9 @@ test('#1492 live QA checks the installed manifest and reports the coverage gap w
     } else {
       assert.equal(code, 1);
       assert.equal(row.coverage, 'failed-downlevel-install');
-      assert.equal(row.reason, { stale: 'before-stale-package', missing: 'before-shims', install: 'seed' }[fault]);
+      assert.equal(row.reason, {
+        stale: 'before-stale-package', missing: 'before-shims', install: 'seed', launcher: 'before-missing-command',
+      }[fault]);
       assert.equal(upgradeFailures([report]).length, 1);
     }
   }

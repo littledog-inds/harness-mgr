@@ -100,7 +100,7 @@ export function checkPackageShims(item, layout, pin, expected, activePath, previ
     // Utility status needs a command. Require both the catalog and the installed
     // manifest to agree before treating a missing launcher as intentional (#1492).
     const bin = manifest.bin;
-    const noBins = bin === undefined || isDeepStrictEqual(bin, {});
+    const noBins = manifest.directories?.bin === undefined && (bin === undefined || isDeepStrictEqual(bin, {}));
     if (noBins && item.discoverKind === 'utility' && item.checkCmd === null &&
         !item.altCmds?.length && !item.commands?.length && !command) return 'package-only-utility';
     const mapping = typeof bin === 'string' ? { [pin.name.split('/').at(-1)]: bin } : bin;
