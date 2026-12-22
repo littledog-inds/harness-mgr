@@ -13,7 +13,7 @@ import { GENERIC_ACCOUNTS } from './bug-filer.mjs';
 import { checkCommandInvariants } from './fuzz-monkey-oracle.mjs';
 import { CANARY, NODE_LTS_TARGET, hostManifest, runHm, sandboxCommandAvailable, setShimFaults } from './fuzz-monkey-sandbox.mjs';
 import { NATIVE_LINUX_PM_BINS } from './fuzz-monkey-shim-runtime.mjs';
-import { PM_PROFILES } from './downlevel-plan.mjs';
+import { ECO_KINDS, PM_PROFILES } from './downlevel-plan.mjs';
 import { checkBackupRecorded, checkCommandOnPath, checkMcpWiring, checkSeededDownlevelActionability, checkSkillConverged, checkUpdateAll, checkUpdateOne, checkUserFiles, isUpdatable, maxVersion, statusById } from './downlevel-oracle.mjs';
 import { configDigest, createDownlevelSandbox, destroySandbox, digestFiles, ownsInstall, probeBin, readMcpConfigs, readSkillCopies, seedEnvironment, skillText } from './downlevel-sandbox.mjs';
 
@@ -336,7 +336,7 @@ export async function runDownlevelPlan(plan, { keep = false, log = () => {}, par
         if (r.args[0] === 'update' && r.args.includes('--all') && Array.isArray(r.json?.results)) {
           cmd.failedUpdates = r.json.results.filter((row) => row?.ok !== true).length;
           cmd.failedKinds = Array.isArray(r.json.failedKinds)
-            ? r.json.failedKinds.filter((kind) => ['app', 'utility', 'lsp'].includes(kind))
+            ? r.json.failedKinds.filter((kind) => kind === 'app' || ECO_KINDS.includes(kind))
             : [];
         }
         return cmd;

@@ -152,10 +152,10 @@ export function checkUpdateAll({ json, code, before, after, target, seeded, seed
   for (const r of results) {
     out.push(...checkHarnessUpdate({ id: r.id, before: before.get(r.id), after: after.get(r.id), claimedOk: r.ok === true, target, command }));
   }
-  // The sandbox blocks registry traffic. A utility or LSP check can therefore fail even when
+  // The sandbox blocks registry traffic. A utility, LSP or MCP check can therefore fail even when
   // every seeded harness updated successfully. Local app scans must still complete.
   const incomplete = json.incomplete === true && Array.isArray(json.failedKinds) && json.failedKinds.length > 0 &&
-    json.failedKinds.every((kind) => kind === 'utility' || kind === 'lsp');
+    json.failedKinds.every((kind) => kind === 'utility' || kind === 'lsp' || kind === 'mcp');
   const ok = results.every((r) => r.ok) && !incomplete;
   if ((json.incomplete === true) !== incomplete || json.ok !== ok || code !== (ok ? 0 : 1)) {
     out.push({ id: 'update-exit-mismatch', kind: 'harness', item: '', command, detail: `hm update --all exited ${code} with ok=${json.ok} and ${results.filter((r) => !r.ok).length} failed results` });

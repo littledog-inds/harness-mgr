@@ -246,6 +246,11 @@ test('#680 oracle: hm update --all must cover every outdated seeded harness and 
   const unchecked = { ...ok, ok: false, incomplete: true, failedKinds: ['utility', 'lsp'] };
   const checkBatch = (json, code) => ids(checkUpdateAll({ json, code, before, after, target: TARGET_VERSION, seeded }));
   assert.deepEqual(checkBatch(unchecked, 1), []);
+  const mcp = { ...unchecked, failedKinds: ['mcp'] };
+  assert.deepEqual(checkBatch(mcp, 1), []);
+  assert.deepEqual(checkBatch(mcp, 0), ['update-exit-mismatch']);
+  assert.deepEqual(checkBatch({ ...mcp, ok: true }, 1), ['update-exit-mismatch']);
+  assert.deepEqual(checkBatch({ ...mcp, failedKinds: ['mcp', 'app'] }, 1), ['update-exit-mismatch']);
   assert.deepEqual(checkBatch({ ...unchecked, ok: true }, 0), ['update-exit-mismatch']);
   assert.deepEqual(checkBatch(unchecked, 0), ['update-exit-mismatch']);
   assert.deepEqual(checkBatch({ ...unchecked, failedKinds: ['app'] }, 1), ['update-exit-mismatch']);
@@ -968,20 +973,20 @@ test('#680 e2e: batch and single updates advance outdated harnesses, record back
     ...base,
     env: { ...base.env, profile: 'npm-only' },
     harnesses: [{ id: 'codex', from: '1.2.3' }, { id: 'gemini', from: '0.4.0' }, { id: 'claude', from: '2.0.1' }],
-    items: [{ id: 'util-ccusage', kind: 'utility', from: '0.1.0' }],
+    items: [{ id: 'util-ccusage', kind: 'utility', from: '0.1.0' }, { id: 'mcp-memory', kind: 'mcp', from: '1.0.0' }],
     skills: [{ name: 'fuzz-monkey-drift-1-0', copies: [{ scope: '.claude/skills', version: '1.0.0' }, { scope: '.agents/skills', version: '3.1.0' }, { scope: '.codex/skills', version: '2.0.0' }] }],
     walk: [{ action: 'update-one', item: 'gemini' }, { action: 'update-all' }, { action: 'reinstall', item: 'util-ccusage' }, { action: 'sync' }, { action: 'undo' }, { action: 'status' }].map((s, i) => ({ i, ...s })),
   };
   const log = [];
   const res = await runDownlevelPlan(plan, { parent: tmp(t), log: (l) => log.push(l) });
   assert.deepEqual(res.violations, [], log.join('\n'));
-  assert.deepEqual(res.seeded.map((s) => s.id).sort(), ['claude', 'codex', 'gemini', 'util-ccusage']);
+  assert.deepEqual(res.seeded.map((s) => s.id).sort(), ['claude', 'codex', 'gemini', 'mcp-memory', 'util-ccusage']);
   const update = res.steps.find((s) => s.label === 'update-all');
-  // ccusage needs the npm registry, which the sandbox blocks. The batch still updates the harnesses.
+  // Both ccusage and mcp-memory need the blocked npm registry. The batch still updates the harnesses.
   const batch = update.commands.find((c) => c.args[0] === 'update' && c.args[1] === '--all');
   assert.equal(batch.code, 1);
   assert.equal(batch.failedUpdates, 0);
-  assert.deepEqual(batch.failedKinds, ['utility']);
+  assert.deepEqual(batch.failedKinds, ['utility', 'mcp']);
 });
 
 test('#680 e2e: a self-updater that silently does nothing fails the round', E2E, async (t) => {
