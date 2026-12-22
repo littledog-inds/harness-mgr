@@ -32,15 +32,18 @@ export function readMcpNpmVersion(packageDir, pkg, command, launcher, isWin = IS
   const script = path.join(packageDir, entry);
   if (realpathSafe(script) !== script) return null;
   if (isWin && !lstatSafe(launcher)?.isFile()) return null;
-  const target = isWin ? resolveWindowsNpmNodeShim(launcher, fs, { forOwnership: true }) : realpathSafe(launcher);
+  // Resolve prefix aliases before interpreting the Windows shim's relative script.
+  const realLauncher = realpathSafe(launcher);
+  if (!realLauncher) return null;
+  const target = isWin ? resolveWindowsNpmNodeShim(realLauncher, fs, { forOwnership: true }) : realLauncher;
   return target === script ? manifest.version : null;
 }
 
 export function installedMcpTargets() {
   const guard = getSandboxProbeGuard();
   if (process.env.HM_SANDBOX_ROOT && !guard) return [];
-  const { safeProbeDirs } = parseSafePathDirs(process.env.PATH || process.env.Path);
-  const dirs = guard ? safeProbeDirs.filter(guard.contains) : safeProbeDirs;
+  const { dirs, safeProbeDirs } = parseSafePathDirs(process.env.PATH || process.env.Path);
+  const searchDirs = guard ? dirs.filter(guard.contains) : dirs;
   const exts = IS_WIN ? getWinPathExts().filter((ext) => /^\.[a-z0-9]+$/.test(ext)) : [];
   const targets = [];
   for (const item of getActiveRegistry().mcps || []) {
@@ -48,8 +51,9 @@ export function installedMcpTargets() {
     const command = item.mcpConfig?.command;
     if (!pkg || item.archived || item.mcpConfig?.transport !== 'stdio' || !isEntrySupportedInEnvironment(item, 'mcp') ||
         typeof command !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(command)) continue;
-    const hit = findCommandInDirs([command], dirs, exts, { sandboxGuard: guard });
-    if (!hit || (IS_WIN ? hit.ext !== '.cmd' : path.basename(hit.dir) !== 'bin')) continue;
+    // A checkout launcher shadows later global copies even though we cannot update it.
+    const hit = findCommandInDirs([command], searchDirs, exts, { sandboxGuard: guard });
+    if (!hit || !safeProbeDirs.includes(hit.dir) || (IS_WIN ? hit.ext !== '.cmd' : path.basename(hit.dir) !== 'bin')) continue;
     const prefix = IS_WIN ? hit.dir : path.dirname(hit.dir);
     const npmPrefix = normalizeSafeNpmDir(realpathSafe(prefix), IS_WIN);
     if (!npmPrefix || (guard && !guard.contains(npmPrefix))) continue;

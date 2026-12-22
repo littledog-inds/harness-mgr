@@ -432,6 +432,17 @@ test('#1494 scan finds only the global npm MCP that owns the active launcher', a
   assert.equal(target.installedVersion, prior);
   assert.deepEqual(target.latestSource, { type: 'npm', pkg: item.npmPkg });
   assert.deepEqual(target.updateAction.args, ['install', '-g', '--prefix', layout.npmPrefix, item.npmPkg + '@latest']);
+  const local = path.join(layout.work, 'node_modules', '.bin');
+  writeFileAtomic(path.join(local, path.basename(file)), 'checkout launcher', { mode: 0o700 });
+  const cwd = process.cwd();
+  try {
+    process.chdir(layout.work);
+    process.env.PATH = [local, layout.npmBin].join(path.delimiter);
+    assert.deepEqual(await scan(), []);
+  } finally {
+    process.env.PATH = layout.npmBin;
+    process.chdir(cwd);
+  }
   writePackage(item, layout, current);
   assert.equal((await scan())[0].installedVersion, current);
   process.env.HM_SANDBOX_PROBES = '0';
@@ -452,14 +463,18 @@ test('#1494 scan finds only the global npm MCP that owns the active launcher', a
 
 test('#1494 Windows MCP ownership requires a standard shim to the exact declared bin', async (t) => {
   const { readMcpNpmVersion } = await import('../../src/update-target-mcp.js');
-  const npmBin = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm mcp ')));
-  t.after(() => rmTemp(npmBin));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm mcp ')));
+  t.after(() => rmTemp(root));
+  const npmBin = path.join(root, 'prefix');
   const layout = { npmBin, npmModules: path.join(npmBin, 'node_modules') };
   const item = catalog.find((i) => i.id === 'mcp-supabase');
   const pkg = path.join(layout.npmModules, item.npmPkg);
   const shim = writePackage(item, layout, prior, '', true);
   const version = () => readMcpNpmVersion(pkg, item.npmPkg, item.mcpConfig.command, shim, true);
   assert.equal(version(), prior);
+  const alias = path.join(root, 'alias');
+  fs.symlinkSync(npmBin, alias, win ? 'junction' : 'dir');
+  assert.equal(readMcpNpmVersion(pkg, item.npmPkg, item.mcpConfig.command, path.join(alias, path.basename(shim)), true), prior);
   const other = path.join(pkg, 'other.js');
   writeFileAtomic(other, 'throw new Error()');
   writeFileAtomic(shim, formatWindowsNpmCmdShim(path.relative(npmBin, other)));
