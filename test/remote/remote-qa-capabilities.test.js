@@ -2,6 +2,7 @@ import test, { describe, after } from 'node:test';
 import { isolateProcessEnv } from '../helpers/sandbox.js';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { prepareRemoteSessionDir } from '../helpers/windows-identity.js';
 import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
@@ -175,7 +176,7 @@ test('the flight recorder returns event frames only when asked, within a byte bu
 });
 
 test('a live recording exports to animated SVG, and typed text never gets a per-event frame', async () => {
-  const sessionDir = getRemoteSessionDir();
+  const sessionDir = await prepareRemoteSessionDir(getRemoteSessionDir());
   const ctl = await runHeadlessRemoteTui({ cols: 100, rows: 30, skipInitialRefresh: true, sessionDir, exitFn: () => {}, signalTarget: new EventEmitter() });
   try {
     const target = resolveRemoteTarget({ sessionFile: getSessionDescriptorPath(sessionDir) });
@@ -528,7 +529,7 @@ function mockTty() {
 const tick = () => new Promise((r) => setTimeout(r, 60));
 
 async function withSession({ allowMutations = false } = {}, fn) {
-  const sessionDir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cap-s-'));
+  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-cap-s-')));
   const tty = mockTty();
   const writes = [];
   const opened = [];
@@ -1140,7 +1141,7 @@ test('live session: resize, screenshot, geometry, record and replay', async (t) 
   const ctl = await runHeadlessRemoteTui({
     cols: 120,
     rows: 34,
-    sessionDir: SESSION_DIR,
+    sessionDir: await prepareRemoteSessionDir(SESSION_DIR),
     skipInitialRefresh: true,
     viewModeOverride: 'full',
     exitFn: () => {},

@@ -1,6 +1,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { prepareRemoteSessionDir } from '../helpers/windows-identity.js';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -219,7 +220,7 @@ test('#335 TUI remote control is strictly opt-in and off by default', async () =
 });
 
 test('#335 local IPC + authenticated HTTP remote control, security checks, redaction, and teardown', async () => {
-  const sessionDir = fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-'));
+  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-')));
   const envGuid = generateEnvironmentId();
   const secretToken = ['sk', 'ant', 'api03', 'remoteControlSecretValue987654321'].join('-');
   const tty = createMockTty({ cols: 120, rows: 34 });
@@ -383,7 +384,7 @@ test('#335 local IPC + authenticated HTTP remote control, security checks, redac
 });
 
 test('#335 readonly mode blocks mutating control commands while allowing inspection', async () => {
-  const sessionDir = fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-ro-'));
+  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-ro-')));
   const tty = createMockTty();
   const ctl = await runTui({
     stdin: tty.stdin,
@@ -498,7 +499,7 @@ test('#335 CLI headless spawn, remote URL diagnostics & bug-report, and clean qu
 });
 
 test('#335 security hardening: LAN TLS fail-closed, invalid token rejection, HM_REMOTE_CONTROL+readonly, target precedence, stale-socket safety, rollback, IPC frame cap, item redaction', async () => {
-  const sessionDir = fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-sec-'));
+  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-sec-')));
   const tty = createMockTty();
 
   // 1. LAN bind without TLS fails closed and restores terminal cleanly (no leftover session file)

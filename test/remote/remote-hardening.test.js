@@ -10,7 +10,7 @@ import { EventEmitter, getEventListeners } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
-import { retryWindowsIdentityTimeout } from '../helpers/windows-identity.js';
+import { prepareRemoteSessionDir } from '../helpers/windows-identity.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 import { disableV8CoverageForChildren } from '../../scripts/lib/v8-coverage-env.mjs';
 import { runCliInProcess, withNoAutoBackup } from '../helpers/in-process-cli.js';
@@ -56,13 +56,7 @@ const { runTui } = await import('../../src/tui.js');
 const CONFIG_FILE = path.join(CONFIG_DIR, 'config.json');
 const resetConfig = () => fs.rmSync(CONFIG_FILE, { force: true });
 const newSessionDir = () => fs.mkdtempSync(path.join(CACHE_DIR, 's-'));
-// Finish the Windows owner check before runTui changes process state or starts a server.
-// ensurePrivateDir caches the successful ACL setup for this directory.
-async function newTuiSessionDir(platform = process.platform, prepare = protocol.ensurePrivateDir) {
-  const dir = newSessionDir();
-  if (platform === 'win32') await retryWindowsIdentityTimeout(() => prepare(dir), platform);
-  return dir;
-}
+const newTuiSessionDir = (platform, prepare) => prepareRemoteSessionDir(newSessionDir(), platform, prepare);
 
 const strongToken = () => protocol.createSessionToken();
 const lanIp = protocol.listLanIpv4Addresses().find((ip) => policy.isLanSourceAllowed(ip));
@@ -95,7 +89,8 @@ function fakeBridge(over = {}) {
 }
 
 async function withServer(opts, fn, bridge = fakeBridge()) {
-  const srv = await startRemoteControlServer(bridge, { sessionDir: newSessionDir(), ...opts });
+  const sessionDir = await prepareRemoteSessionDir(opts.sessionDir ?? newSessionDir());
+  const srv = await startRemoteControlServer(bridge, { ...opts, sessionDir });
   try {
     return await fn(srv);
   } finally {
@@ -241,6 +236,44 @@ test('#495 retries a Windows owner timeout on the same directory before TUI star
   let attempts = 0;
   await assert.rejects(newTuiSessionDir('win32', () => { attempts++; throw denied; }), denied);
   assert.equal(attempts, 1);
+});
+
+test('remote setup retries a timed-out owner probe before writing a session descriptor', async () => {
+  const dir = newSessionDir();
+  let attempts = 0;
+  const prepared = await prepareRemoteSessionDir(dir, 'win32', (target) => {
+    assert.equal(target, dir);
+    assert.deepEqual(fs.readdirSync(target), []);
+    if (++attempts === 1) {
+      // Exercise the real spawnSync error through the Windows owner check on every OS.
+      return protocol.ensurePrivateDir(target, fs, true, {
+        resolveSystemRoot: () => 'C:\\Windows',
+        spawnSync: () => spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 500)'], {
+          timeout: 30, encoding: 'utf8', windowsHide: true,
+        }),
+      });
+    }
+    protocol.ensurePrivateDir(target);
+  });
+  assert.equal(attempts, 2);
+  assert.equal(prepared, dir);
+  const srv = await startRemoteControlServer(fakeBridge(), { sessionDir: prepared });
+  try {
+    assert.ok(fs.existsSync(srv.sessionFile));
+  } finally {
+    srv.close();
+  }
+});
+
+test('remote setup skips the Windows probe on other platforms and propagates a second timeout', async () => {
+  const dir = newSessionDir();
+  let attempts = 0;
+  const timeout = new Error('Windows identity check failed: spawnSync powershell.exe ETIMEDOUT');
+  const probe = () => { attempts++; throw timeout; };
+  assert.equal(await prepareRemoteSessionDir(dir, 'linux', probe), dir);
+  assert.equal(attempts, 0);
+  await assert.rejects(prepareRemoteSessionDir(dir, 'win32', probe), timeout);
+  assert.equal(attempts, 2);
 });
 
 test('#495 disabling live closes the server, removes the session file, and a remote session cannot re-enable', async () => {

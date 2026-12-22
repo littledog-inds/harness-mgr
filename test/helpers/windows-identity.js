@@ -8,3 +8,13 @@ export async function retryWindowsIdentityTimeout(start, platform = process.plat
     return start();
   }
 }
+
+// Finish the Windows owner check before a TUI installs hooks or a server opens a listener.
+// ensurePrivateDir caches successful ACL setup for the same path.
+export async function prepareRemoteSessionDir(dir, platform = process.platform, prepare) {
+  if (platform === 'win32') {
+    const ensure = prepare ?? (await import('../../src/remote/protocol.js')).ensurePrivateDir;
+    await retryWindowsIdentityTimeout(() => ensure(dir), platform);
+  }
+  return dir;
+}

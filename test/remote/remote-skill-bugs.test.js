@@ -4,6 +4,7 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { prepareRemoteSessionDir } from '../helpers/windows-identity.js';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -183,7 +184,7 @@ test('#364 `screen` RPC (plain and ansi) returns cols-aligned rows for Inspector
     getLastFrame: () => frame,
     getLastHitMap: () => [],
   };
-  const sessionDir = fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-364-'));
+  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-364-')));
   const srv = await startRemoteControlServer(bridge, { ipc: false, http: true, listen: '127.0.0.1:0', sessionDir });
   try {
     const target = { transport: 'http', url: srv.httpUrl, token: srv.token };
@@ -254,7 +255,7 @@ test('#364 plain `screen` removes complete OSC sequences before raw control byte
     getLastFrame: () => frame,
     getLastHitMap: () => [],
   };
-  const sessionDir = fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-364-osc-'));
+  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-364-osc-')));
   const srv = await startRemoteControlServer(bridge, { ipc: false, http: true, listen: '127.0.0.1:0', sessionDir });
   try {
     const target = { transport: 'http', url: srv.httpUrl, token: srv.token };
@@ -289,7 +290,7 @@ test('#364 live TUI: Installed inspector row with a home path stays cols-aligned
   process.env.USERPROFILE = shortHome;
   const cols = 120;
   const tty = createMockTty({ cols, rows: 34 });
-  const sessionDir = fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-364-tui-'));
+  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-364-tui-')));
   const activePath = path.join(shortHome, 'bin', 'claude');
   let ctl = null;
   try {
@@ -636,7 +637,7 @@ test('#366 remote server descriptor carries the probe host and the bound port', 
     getLastFrame: () => '',
     getLastHitMap: () => [],
   };
-  const sessionDir = fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-366-desc-'));
+  const sessionDir = await prepareRemoteSessionDir(fs.mkdtempSync(path.join(ISOLATED_CACHE, 'sess-366-desc-')));
   const srv = await startRemoteControlServer(bridge, { ipc: false, http: true, listen: '127.0.0.1:0', sessionDir });
   try {
     const desc = JSON.parse(fs.readFileSync(srv.sessionFile, 'utf8'));

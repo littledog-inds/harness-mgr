@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { prepareRemoteSessionDir } from '../helpers/windows-identity.js';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
@@ -212,7 +213,7 @@ test('#669 F1: all 5 typed data RPCs are read-only allowed and work over IPC + H
 
   const root = makeTempDir('hm-669-f1-');
   const homeDir = path.join(root, 'home');
-  const sessionDir = path.join(root, 'sessions');
+  const sessionDir = await prepareRemoteSessionDir(path.join(root, 'sessions'));
   const configDir = path.join(root, 'config');
   fs.mkdirSync(homeDir, { recursive: true });
   fs.mkdirSync(configDir, { recursive: true });
@@ -735,7 +736,7 @@ test('#669 integration: sandboxed hm remote headless session serves redacted F1 
     listen: '127.0.0.1:0',
     readonly: true,
     skipInitialRefresh: true,
-    sessionDir: sandbox.env.HM_SANDBOX_SESSION_DIR,
+    sessionDir: await prepareRemoteSessionDir(sandbox.env.HM_SANDBOX_SESSION_DIR),
     services: buildSandboxServices('offline'),
     exitFn: () => {},
     initialState: {

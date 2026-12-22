@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import { prepareRemoteSessionDir } from '../helpers/windows-identity.js';
 import os from 'node:os';
 import path from 'node:path';
 import { stripAnsi } from '../../src/ansi.js';
@@ -296,7 +297,7 @@ test('#669 TUI picker loadCompareTarget resolves local session target carrying b
     listen: '127.0.0.1:0',
     readonly: true,
     skipInitialRefresh: true,
-    sessionDir: sandbox.env.HM_SANDBOX_SESSION_DIR,
+    sessionDir: await prepareRemoteSessionDir(sandbox.env.HM_SANDBOX_SESSION_DIR),
     services: buildSandboxServices('offline'),
     exitFn: () => {},
   });
@@ -341,7 +342,7 @@ test('#669 TUI integration: remote `action open-modal compare` opens the compare
     http: true,
     listen: '127.0.0.1:0',
     skipInitialRefresh: true,
-    sessionDir: sandbox.env.HM_SANDBOX_SESSION_DIR,
+    sessionDir: await prepareRemoteSessionDir(sandbox.env.HM_SANDBOX_SESSION_DIR),
     services: buildSandboxServices('offline'),
     exitFn: () => {},
   });
