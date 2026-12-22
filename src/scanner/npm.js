@@ -16,7 +16,7 @@ const SINGLE_SEMVER_COMP_RE =
   /^(?:>=?|<=?|=|\^|~)?(?:\d+|[*xX])(?:\.(?:\d+|[*xX])){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const DIST_TAG_RE = /^[a-z][a-z0-9._-]{0,31}$/i;
 const TARBALL_EXT_RE = /\.(?:tgz|tar\.gz|tar)$/i;
-const SAFE_SEMVER_VER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
+export const SAFE_SEMVER_VER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 export function computeGlobalNpmBinDir(rootDir) {
   if (IS_WIN) return path.dirname(rootDir);

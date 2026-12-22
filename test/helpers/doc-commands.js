@@ -233,6 +233,7 @@ function updateKindIds(kind) {
   };
   if (kind === 'harness') for (const h of getEffectiveCatalog()) ids.add(h.id);
   if (kind === 'utility' || kind === 'util') addAll(reg.utilities, 'util-');
+  if (kind === 'mcp') addAll(reg.mcps, 'mcp-');
   if (kind === 'lsp') addAll(reg.lsps, 'lsp-');
   if (kind === 'app' || kind === 'desktop') addAll(reg.apps, 'app-');
   return ids;
@@ -272,8 +273,8 @@ function checkOperand(spec, operand, flags = new Set(), allPositionals = []) {
   // Local registration is reserved outside the catalog, only for this command.
   if (spec.name === 'install' && operand === 'mcp-hm') return;
   if (ID_OPERAND_COMMANDS.has(spec.name)) {
-    // `hm update <kind>:<id>` (#632): the kind prefix names a utility, language server, or app.
-    const kindMatch = spec.name === 'update' ? operand.match(/^(harness|utility|util|lsp|app|desktop):(.+)$/) : null;
+    // `hm update <kind>:<id>` (#632): the kind prefix names a utility, server, or app.
+    const kindMatch = spec.name === 'update' ? operand.match(/^(harness|utility|util|lsp|mcp|app|desktop):(.+)$/) : null;
     if (kindMatch) {
       if (!updateKindIds(kindMatch[1]).has(kindMatch[2])) {
         throw usageError('UNKNOWN_ID', `\`hm update\`: "${kindMatch[2]}" is not a ${kindMatch[1]} id`);

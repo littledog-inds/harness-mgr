@@ -341,7 +341,7 @@ export async function exerciseUpgrade(item, opts = {}) {
     if (before.reason) return fail(before.reason);
     coverage = 'failed-upgrade';
     stage = 'update';
-    // Today hm update has no MCP/skill targets. Test the supported reinstall path too,
+    // If an MCP or skill has no update target, test the supported reinstall path too,
     // but never count it as a successful update or hide an arbitrary --check failure.
     let update;
     if (before.missing && kind === 'skill') {

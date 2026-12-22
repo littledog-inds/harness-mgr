@@ -1,5 +1,5 @@
 /**
- * Scan the non-harness `hm update` targets (#632): utilities, language servers, and desktop apps.
+ * Scan the non-harness `hm update` targets (#632): utilities, language servers, npm MCP servers, and desktop apps.
  * Each target carries an `updateAction` for its owning package manager and an `updateStatus`
  * (`outdated` only when the latest version is known), so `hm update --all` can pick them up.
  */
@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { updateTargetAliases } from './update-target-id.js';
 
-const EXTRA_KINDS = Object.freeze(['utility', 'lsp', 'app']);
+const EXTRA_KINDS = Object.freeze(['utility', 'lsp', 'app', 'mcp']);
 const PACKAGE_MANAGERS = new Set(['homebrew', 'scoop', 'winget', 'npm', 'pnpm', 'bun', 'volta', 'pipx', 'uv']);
 
 function utilityToTarget(u) {
@@ -47,6 +47,16 @@ async function applyLatestVersions(targets, { signal, checkLatestVersions }) {
     t.latestCheckFailed = Boolean(a.latestCheckFailed);
     if (a.latestVersion && t.installedVersion) t.updateStatus = a.updateStatus || 'unknown';
   }
+}
+
+async function scanMcpTargets({ signal, checkLatest }) {
+  const { installedMcpTargets } = await import('./update-target-mcp.js');
+  const targets = installedMcpTargets();
+  if (checkLatest && targets.length) {
+    const { checkLatestVersions } = await import('./versions.js');
+    await applyLatestVersions(targets, { signal, checkLatestVersions });
+  }
+  return targets;
 }
 
 async function scanLspTargets({ signal, checkLatest, onCheckFailed }) {
@@ -121,7 +131,7 @@ async function scanAppTargets({ signal, checkLatest, onCheckFailed }) {
   return targets;
 }
 
-const SCANNERS = Object.freeze({ utility: scanUtilityTargets, lsp: scanLspTargets, app: scanAppTargets });
+const SCANNERS = Object.freeze({ utility: scanUtilityTargets, lsp: scanLspTargets, app: scanAppTargets, mcp: scanMcpTargets });
 
 /**
  * Scan the requested non-harness kinds. One failing scanner does not hide the others: a kind whose scan

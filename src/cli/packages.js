@@ -989,7 +989,7 @@ async function runUpdateCommand(ctx, deps = null) {
     target = await selectExtraUpdateTarget(matches, scan.failedKinds, parsedTarget);
   }
   if (!target) {
-    throw new CliError(`No harness, utility, language server, or app named "${cleanSingleLine(targetId)}": it is not installed on ${getPlatformLabel()}.`, {
+    throw new CliError(`No harness, utility, language server, npm MCP server, or app named "${cleanSingleLine(targetId)}": it is not installed on ${getPlatformLabel()}.`, {
       exitCode: 1,
       code: 'NOT_INSTALLED',
       hint: "Run 'hm status' to see installed harnesses, or 'hm ecosystem' for language servers.",
