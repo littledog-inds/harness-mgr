@@ -14,6 +14,7 @@ import { buildSandboxLayout, loadDiscoverCatalogForPlatform } from '../../script
 import { fileDiscoverIssues, loadReportsFromDir } from '../../scripts/lib/discover-live-issues.mjs';
 import { upgradeReport, upgradeFailures, upgradeMarkdown } from '../../scripts/lib/discover-upgrade-report.mjs';
 import { formatWindowsNpmCmdShim } from '../../scripts/lib/fuzz-monkey-shim-runtime.mjs';
+import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
 import { rmTemp } from '../helpers/rm-temp.js';
 
 const win = process.platform === 'win32';
@@ -27,7 +28,7 @@ const skillText = (name, version) => `---\nname: ${name}\ndescription: fixture\n
 test('all four categories plan offline on Windows, macOS, Linux and WSL', async () => {
   for (const [platform, isWsl] of [['win32', false], ['darwin', false], ['linux', false], ['linux', true]]) {
     const items = loadDiscoverCatalogForPlatform({ platform, isWsl });
-    for (const id of ids) {
+    for (const id of [...ids, 'util-tokenade']) {
       const result = await exerciseUpgrade(items.find((item) => item.id === id), { dryRun: true });
       assert.equal(result.status, 'dry-run', platform + id);
       assert.equal(result.source, id === 'skill-superpowers' ? 'skill' : 'npm');
@@ -68,7 +69,11 @@ function writePackage(item, layout, version, fault, windows = win) {
   const bin = { [command]: 'cli.js' };
   if (fault === 'retired' && version === prior) bin.retired = 'cli.js';
   writeFileAtomic(path.join(pkg, 'package.json'), JSON.stringify({ name: item.npmPkg, version, bin }));
-  writeFileAtomic(target, `#!/usr/bin/env node\nconsole.log('${version}');\n`, { mode: 0o700 });
+  // Tokenade can replace its native executable without changing the npm manifest.
+  const probe = fault === 'auto-update'
+    ? `console.log('tokenade', process.env.TOKENADE_NO_AUTO_UPDATE === '1' ? '${version}' : '9.9.9');`
+    : `console.log('${version}');`;
+  writeFileAtomic(target, `#!/usr/bin/env node\n${probe}\n`, { mode: 0o700 });
   if (version === prior) {
     for (const name of Object.keys(bin)) {
       if (windows) {
@@ -128,7 +133,14 @@ async function runItem(id, fault = '') {
         }
       } else activePath = writePackage(item, layout, version, fault);
     };
-    if (args.join(' ').includes('--version')) return success(null, fault === 'stale-exec' ? prior : version);
+    if (args.join(' ').includes('--version')) {
+      if (fault === 'auto-update') {
+        const result = await runSubprocess(file, args, { ...opts, env: withoutV8Coverage(opts.env) });
+        calls.push(result.stdout.trim());
+        return result;
+      }
+      return success(null, fault === 'stale-exec' ? prior : version);
+    }
     if (file !== process.execPath || !args[0].endsWith('hm.js')) {
       const command = args.join(' ').replaceAll('"', '');
       calls.push(command);
@@ -185,6 +197,23 @@ async function runItem(id, fault = '') {
   assert.ok(root && !fs.existsSync(root));
   return { result, calls };
 }
+
+test('Tokenade stays pinned until hm update and reports the new version afterwards', async (t) => {
+  const coverage = fs.mkdtempSync(path.join(os.tmpdir(), 'hm-tokenade-cov-'));
+  t.after(() => rmTemp(coverage));
+  const previous = process.env.NODE_V8_COVERAGE;
+  try {
+    process.env.NODE_V8_COVERAGE = coverage;
+    const { result, calls } = await runItem('util-tokenade', 'auto-update');
+    assert.equal(result.status, 'passed', result.reason);
+    assert.deepEqual(calls.filter((s) => s.startsWith('tokenade ') || s === 'update util-tokenade --json'),
+      ['tokenade ' + prior, 'update util-tokenade --json', 'tokenade ' + current]);
+    assert.deepEqual(fs.readdirSync(coverage), [], 'the disposable shim must not write parent coverage');
+  } finally {
+    if (previous === undefined) delete process.env.NODE_V8_COVERAGE;
+    else process.env.NODE_V8_COVERAGE = previous;
+  }
+});
 
 for (const id of ids) {
   test(`${id} uses real offline status and Discover before and after the upgrade`, async () => {

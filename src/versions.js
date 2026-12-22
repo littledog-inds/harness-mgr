@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { getCacheDir, IS_WIN } from './platform.js';
-import { hasCacheWipeOccurred, readCacheWipeMarkerState, withCacheWipeLockAsync, writeFileAtomic } from './fs-safe.js';
+import { readCacheWipeMarkerState, withCacheWipeLockAsync, writeFileAtomic } from './fs-safe.js';
 import { prepareCoordParentAsync } from './coord-parents.js';
 import { isPlainObject, jsonDeepEqual } from './json-equal.js';
 import { getMinimalUserAgent } from './app-version.js';
@@ -1371,6 +1371,21 @@ export function formatStars(n) {
   return String(n);
 }
 
+// A competing Windows writer can invalidate the shared directory fingerprint during
+// the marker read. Reacquire once to recheck trust and the original epoch before merging.
+async function persistVersionUpdate(dir, generation, start, signal, merge) {
+  if (start.status !== 'ok') return false;
+  const persist = (retry) => withCacheWipeLockAsync(dir, () => {
+    if (getLocalCacheWipeGeneration() !== generation) return false;
+    const current = readCacheWipeMarkerState(dir);
+    if (current.status === 'unavailable') return null;
+    if (current.marker !== start.marker) return false;
+    return merge(retry);
+  }, { busyValue: false, signal });
+  const result = await persist(false);
+  return result === null ? (await persist(true)) === true : result;
+}
+
 /**
  * Enrich scanned harnesses with latest online versions, update status, and GitHub stars.
  */
@@ -1472,11 +1487,7 @@ export async function checkLatestVersions(harnesses, opts = {}) {
 
   let versionCachePersisted = true;
   if (!signal?.aborted && !opts.skipCacheWrite && (updatedSources.size || updatedStars.size || updatedLatestById.size)) {
-    const persist = (retry = false) => withCacheWipeLockAsync(cacheDirPath, () => {
-      if (getLocalCacheWipeGeneration() !== startWipeGen) return false;
-      const current = readCacheWipeMarkerState(cacheDirPath);
-      if (current.status === 'unavailable') return null;
-      if (current.marker !== startMarkerState.marker) return false;
+    versionCachePersisted = await persistVersionUpdate(cacheDirPath, startWipeGen, startMarkerState, signal, (retry) => {
       // Read & merge inside the lock so concurrent refreshes updating different packages
       // never clobber each other's newly persisted entries.
       const merged = readVersionCache(opts);
@@ -1514,11 +1525,7 @@ export async function checkLatestVersions(harnesses, opts = {}) {
       }
       if (!dirty) return true;
       return writeVersionCache(merged, opts);
-    }, { busyValue: false, signal });
-    // Another Windows writer can invalidate the shared directory fingerprint during the
-    // marker read. Reacquire once to recheck trust and the original epoch before merging.
-    const result = startMarkerState.status === 'ok' ? await persist() : false;
-    versionCachePersisted = result === null ? (await persist(true)) === true : result;
+    });
   }
   Object.defineProperty(harnesses, 'versionCachePersisted', {
     value: versionCachePersisted,
@@ -1898,18 +1905,14 @@ export async function fetchReleaseNotes(harness, opts = {}) {
   }
 
   const cachedData = sanitizeNotesData(data);
-  if (!signal?.aborted && key && cachedData && !isTransientFailure && !isTransientNotesFallback(cachedData) && startMarkerState.status === 'ok') {
-    await withCacheWipeLockAsync(notesCacheDir, () => {
-      if (
-        getLocalCacheWipeGeneration() !== startWipeGen ||
-        hasCacheWipeOccurred(notesCacheDir, startMarkerState.marker)
-      ) {
-        return;
-      }
+  if (!signal?.aborted && key && cachedData && !isTransientFailure && !isTransientNotesFallback(cachedData)) {
+    await persistVersionUpdate(notesCacheDir, startWipeGen, startMarkerState, signal, (retry) => {
       const merged = readVersionCache(opts);
+      // Another refresh can publish notes while we release and reacquire the lock.
+      if (retry && !jsonDeepEqual(merged[key], cache[key])) return false;
       setCleanProp(merged, key, { data: cachedData, ts: Math.trunc(Date.now()) });
-      writeVersionCache(merged, opts);
-    }, { signal });
+      return writeVersionCache(merged, opts);
+    });
   }
   return formatNotesForAscii(cachedData || data, ascii);
 }

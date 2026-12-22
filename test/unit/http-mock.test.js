@@ -456,6 +456,75 @@ test('http-mock registry: invalid JSON, invalid schema, HTTP 429, and HTTP 500 f
 // 2. src/versions.js against local node:http mock server
 // ═════════════════════════════════════════════════════════════════════════════
 
+for (const scenario of ['temporary', 'persistent', 'concurrent refresh']) {
+  test(`http-mock notes: ${scenario} marker failure during persistence`, async (t) => {
+    const cacheDir = path.join(createTempCacheDir(t), 'cache');
+    fs.mkdirSync(cacheDir);
+    const file = path.join(cacheDir, 'version-cache.json');
+    const open = fs.openSync;
+    let failures = 0;
+    let requests = 0;
+    t.mock.method(fs, 'openSync', (name, ...args) => {
+      if (requests && typeof name === 'string' && path.basename(name).startsWith('epoch-') &&
+          (!failures || scenario === 'persistent')) {
+        failures++;
+        if (scenario === 'concurrent refresh') {
+          fs.writeFileSync(file, JSON.stringify({
+            schemaVersion: 2, 'notes:demo': { ts: Date.now(), data: { version: 'v2', body: 'new' } },
+          }));
+        }
+        throw Object.assign(new Error('Marker busy'), { code: 'EBUSY' });
+      }
+      return open(name, ...args);
+    });
+    const harness = { id: 'demo', githubRepo: 'example/demo' };
+    const opts = { cacheDir, offline: false, fetchJson: async () => {
+      requests++;
+      return { tag_name: 'v1', body: 'old' };
+    } };
+    assert.equal((await fetchReleaseNotes(harness, opts)).version, 'v1');
+    assert.equal(requests, 1);
+    assert.equal(failures, scenario === 'persistent' ? 2 : 1);
+    if (scenario === 'persistent') {
+      assert.equal(fs.existsSync(file), false);
+      return;
+    }
+    const hit = await fetchReleaseNotes(harness, opts);
+    assert.equal(requests, 1);
+    assert.equal(hit.version, scenario === 'concurrent refresh' ? 'v2' : 'v1');
+  });
+}
+
+// POSIX keeps the coordination files inside this fixture. Windows uses the OS profile.
+for (const wiped of [false, true]) {
+  test(`http-mock notes: recheck the disk marker after lock release (wipe=${wiped})`,
+    { skip: process.platform === 'win32' }, async (t) => {
+      const { getCacheWipeLockIdentity, getCacheWipeLockPath } = await import('../../src/fs-safe.js');
+      const root = fs.realpathSync(createTempCacheDir(t));
+      const cacheDir = path.join(root, 'cache');
+      const lock = getCacheWipeLockPath(cacheDir, { create: true });
+      assert.equal(path.dirname(path.dirname(lock)), root);
+      const marker = path.join(path.dirname(lock), `epoch-${getCacheWipeLockIdentity(cacheDir)}.txt`);
+      const unlink = fs.unlinkSync;
+      let releases = 0;
+      t.mock.method(fs, 'unlinkSync', (name) => {
+        unlink(name);
+        if (name === lock && ++releases === 1) {
+          if (wiped) fs.writeFileSync(marker, 'new-epoch');
+          else unlink(marker);
+        }
+      });
+      await fetchReleaseNotes({ id: 'demo', githubRepo: 'example/demo' }, {
+        cacheDir, offline: false, fetchJson: async () => {
+          fs.writeFileSync(marker, 'x'.repeat(257)); // exceeds the marker reader's 256-byte cap
+          return { tag_name: 'v1', body: 'notes' };
+        },
+      });
+      assert.equal(releases, 2);
+      assert.equal(fs.existsSync(path.join(cacheDir, 'version-cache.json')), !wiped);
+    });
+}
+
 for (const [scenario, failures, expectedWipeMarker, persisted] of [
   ['transient marker error', 1, null, true],
   ['persistent marker error', Infinity, null, false],

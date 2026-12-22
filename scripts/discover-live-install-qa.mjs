@@ -425,7 +425,7 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
     let stdout = '';
     let stderr = '';
     let timedOut = false;
-    let timedOutAt = 0;
+    let termSentAt = 0;
     let settled = false;
     /** @type {{ pids: Set<number>, pgids: Set<number> }} */
     const trackedDescendants = { pids: new Set(), pgids: new Set() };
@@ -468,7 +468,7 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
           clearTimeout(graceTimer);
           graceTimer = null;
         }
-        const remainingGrace = Math.max(0, termGraceMs - (Date.now() - timedOutAt));
+        const remainingGrace = Math.max(0, termGraceMs - (Date.now() - termSentAt));
         ensurePosixTreeTerminated(trackedDescendants, remainingGrace).then(
           () => {
             child?.stdout?.destroy();
@@ -513,13 +513,14 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
 
     timer = setTimeout(() => {
       timedOut = true;
-      timedOutAt = Date.now();
       if (IS_WIN) {
         killProcessTree(child, { graceful: false });
         return;
       }
       // Snapshot descendant PIDs/PGIDs before SIGTERM so reparented detached installers stay tracked.
       killProcessTree(child, { graceful: true, tracked: trackedDescendants });
+      // The synchronous process snapshot can take longer than the grace period.
+      termSentAt = Date.now();
       graceTimer = setTimeout(() => {
         killProcessTree(child, { graceful: false, tracked: trackedDescendants });
       }, termGraceMs);
