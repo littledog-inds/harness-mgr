@@ -173,6 +173,15 @@ test('#1493 an earlier relative PATH entry shadows a global npm server', async t
     assert.deepEqual(await scan(), []);
     process.env.PATH = bin;
     assert.equal((await scan()).length, 1);
+    if (!win) {
+      process.env.PATH = 'missing/../../npm prefix/bin';
+      assert.deepEqual(await scan(), []);
+      process.chdir(bin);
+      delete process.env.PATH;
+      assert.deepEqual(await scan(), []);
+      process.env.PATH = '';
+      assert.equal((await scan()).length, 1);
+    }
   } finally {
     process.chdir(cwd);
   }
@@ -184,9 +193,23 @@ test('#1493 Windows extension order respects PATHEXT and rejects non-command suf
   const bat = path.join(root, command + '.bat');
   const cmd = path.join(root, command + '.cmd');
   for (const file of [bat, cmd]) fs.writeFileSync(file, '', { mode: 0o755 });
+  const earlier = path.join(root, 'earlier');
+  fs.mkdirSync(earlier);
+  for (const ext of ['', '.ps1']) fs.writeFileSync(path.join(earlier, command + ext), '', { mode: 0o755 });
+  assert.equal(findMcpLauncher(command, [earlier, root], null, '.COM;.EXE;.BAT;.CMD'), bat);
+  assert.equal(findMcpLauncher(command, [root], null, '.EXE'), null);
   assert.equal(findMcpLauncher(command, [root], null, '.BAT;.CMD'), bat);
   assert.equal(findMcpLauncher(command, [root], null, '.CMD;.BAT'), cmd);
   assert.equal(findMcpLauncher(command, [root], null, '.bad/../../foo;.BAT;.CMD'), bat);
+});
+
+test('#1493 reject remote and WSL interop directories before probing relative PATH entries', async () => {
+  const { mcpPathDir } = await import('../../src/update-mcp.js');
+  assert.equal(mcpPathDir('.', path.win32, '\\\\server\\share\\tools', false), null);
+  assert.equal(mcpPathDir('bin', path.win32, 'C:\\tools', false), 'C:\\tools\\bin');
+  assert.equal(mcpPathDir('bin', path.posix, '/mnt/c/tools', true), null);
+  assert.equal(mcpPathDir('/mnt/d/bin', path.posix, '/opt', true), null);
+  assert.equal(mcpPathDir('bin', path.posix, '/opt', true), '/opt/bin');
 });
 
 test('#1493 Windows npm shims must invoke the declared bin, including with CRLF', async () => {
