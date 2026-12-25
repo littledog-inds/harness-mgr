@@ -1,6 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
-import { SAFE_SEMVER_VER_RE } from '../npm-version.js';
+import { SAFE_SEMVER_VER_RE } from '../semver.js';
 import { IS_WIN } from '../platform.js';
 import { sanitizeNpmPkgName } from '../package-names.js';
 import {
