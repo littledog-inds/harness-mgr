@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { SAFE_SEMVER_VER_RE } from '../semver.js';
 import { IS_WIN } from '../platform.js';
 import { sanitizeNpmPkgName } from '../package-names.js';
 import {
@@ -12,11 +13,12 @@ import {
   resolveRealPathLower,
 } from './paths.js';
 
+export { SAFE_SEMVER_VER_RE };
+
 const SINGLE_SEMVER_COMP_RE =
   /^(?:>=?|<=?|=|\^|~)?(?:\d+|[*xX])(?:\.(?:\d+|[*xX])){0,2}(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 const DIST_TAG_RE = /^[a-z][a-z0-9._-]{0,31}$/i;
 const TARBALL_EXT_RE = /\.(?:tgz|tar\.gz|tar)$/i;
-export const SAFE_SEMVER_VER_RE = /^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$/;
 
 export function computeGlobalNpmBinDir(rootDir) {
   if (IS_WIN) return path.dirname(rootDir);
