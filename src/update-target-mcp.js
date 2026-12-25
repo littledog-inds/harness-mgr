@@ -8,14 +8,13 @@ import { sanitizeNpmPkgName } from './package-names.js';
 import { isRemoteUncPath } from './ecosystem/shared.js';
 import { isWslInteropDir } from './inventory-cache.js';
 import { collectExcludedCheckoutDirs, isPathInsideExcludedCheckout } from './mux/detect.js';
-import { isValidSemver } from './project-manifest.js';
 import { IS_WIN, IS_WSL } from './platform.js';
 import { getActiveRegistry } from './registry.js';
 import { getSandboxProbeGuard, isSandboxBlockedStub } from './sandbox-probes.js';
 import { normalizeSafeNpmDir, SAFE_SEMVER_VER_RE } from './scanner/npm.js';
 import { resolveUpdateAction } from './scanner/update-actions.js';
 import { resolveWindowsNpmNodeShim } from './updater.js';
-import { resolveDiscoveryRoots } from './scanner/paths.js';
+import { hostDiscoveryDisabledByEnv } from './scanner/paths.js';
 
 /** Reject remote paths both before and after resolving a relative entry.
  * @param {string} entry @param {typeof path} [paths] @param {string} [cwd] @param {boolean} [isWsl] */
@@ -36,7 +35,8 @@ export function mcpPathDir(entry, paths = path, cwd, isWsl = IS_WSL) {
     if (!fullyQualified) {
       const base = cwd ?? process.cwd();
       if (remote(base)) return null;
-      absolute = win ? paths.resolve(base, dir) : base.replace(/\/$/, '') + '/' + dir;
+      if (win) absolute = paths.resolve(base, dir);
+      else absolute = dir ? base.replace(/\/$/, '') + '/' + dir : base;
     }
   } catch {
     return null; // The working directory may no longer exist.
@@ -75,6 +75,17 @@ export function findMcpLauncher(command, dirs, guard, pathExt = IS_WIN ? process
   return null;
 }
 
+// npm permits up to 256 characters. Reject empty identifiers and leading zeroes
+// on numeric prerelease identifiers, but allow zero-padded build metadata.
+function validNpmVersion(version) {
+  if (typeof version !== 'string' || version.length > 256 || !SAFE_SEMVER_VER_RE.test(version)) return false;
+  const [release, build] = version.split('+');
+  const [core, ...prerelease] = release.split('-');
+  if (core.split('.').some(n => /^0\d/.test(n) || !Number.isSafeInteger(Number(n)))) return false;
+  if (build?.split('.').includes('')) return false;
+  return !prerelease.length || prerelease.join('-').split('.').every(id => id && !/^0\d+$/.test(id));
+}
+
 /** @param {string} packageDir @param {string} pkg @param {string} command @param {string} launcher */
 export function readMcpNpmVersion(packageDir, pkg, command, launcher, isWin = IS_WIN) {
   // Reject linked packages, scoped directories and redirected node_modules.
@@ -87,7 +98,7 @@ export function readMcpNpmVersion(packageDir, pkg, command, launcher, isWin = IS
   } catch {
     return null; // An invalid manifest cannot establish ownership.
   }
-  if (manifest?.name !== pkg || typeof manifest.version !== 'string' || !isValidSemver(manifest.version) || !SAFE_SEMVER_VER_RE.test(manifest.version)) return null;
+  if (manifest?.name !== pkg || !validNpmVersion(manifest.version)) return null;
   const { bin } = manifest;
   const entry = typeof bin === 'string' ? (command === pkg.split('/').at(-1) ? bin : null) : bin?.[command];
   if (typeof entry !== 'string' || !entry || /[\\:\x00-\x1f]/.test(entry) || entry.startsWith('/') || entry.split('/').includes('..')) return null;
@@ -102,10 +113,14 @@ export function readMcpNpmVersion(packageDir, pkg, command, launcher, isWin = IS
 
 export function installedMcpTargets() {
   const guard = getSandboxProbeGuard();
-  if (process.env.HM_SANDBOX_ROOT && !guard) return [];
-  const { pathDirs } = resolveDiscoveryRoots();
-  const raw = pathDirs ?? (process.env.PATH ?? process.env.Path)?.split(path.delimiter) ?? [];
-  const dirs = [...new Set(raw.map(dir => mcpPathDir(dir)).filter(Boolean))];
+  if (!guard && (process.env.HM_SANDBOX_ROOT || hostDiscoveryDisabledByEnv())) return [];
+  // Preserve literal POSIX entries. Never resolve a traversal outside the sandbox.
+  const raw = (process.env.PATH ?? process.env.Path)?.split(path.delimiter) ?? [];
+  const dirs = [...new Set(raw.flatMap(entry => {
+    if (guard && !IS_WIN && (!path.isAbsolute(entry) || entry.split('/').includes('..'))) return [];
+    const dir = mcpPathDir(entry);
+    return dir && (!guard || guard.contains(dir)) ? [dir] : [];
+  }))];
   if (!dirs.length) return [];
   const excluded = collectExcludedCheckoutDirs({}, fs, IS_WIN);
   const targets = [];
@@ -122,7 +137,8 @@ export function installedMcpTargets() {
     const prefix = IS_WIN ? bin : path.dirname(bin);
     const npmPrefix = normalizeSafeNpmDir(realpathSafe(prefix), IS_WIN);
     if (!npmPrefix || npmPrefix === path.parse(npmPrefix).root || (guard && !guard.contains(npmPrefix)) ||
-        isPathInsideExcludedCheckout(prefix, excluded, fs, IS_WIN)) continue;
+        isPathInsideExcludedCheckout(bin, excluded, fs, IS_WIN) ||
+        (bin !== prefix && isPathInsideExcludedCheckout(prefix, excluded, fs, IS_WIN))) continue;
     const packageDir = path.join(npmPrefix, IS_WIN ? '' : 'lib', 'node_modules', pkg);
     const installedVersion = readMcpNpmVersion(packageDir, pkg, command, launcher);
     if (!installedVersion) continue;

@@ -132,6 +132,40 @@ test('#1493 no target for an alias, malformed version, broken manifest, disabled
   assert.deepEqual(await scan(), []);
 });
 
+test('#1493 npm accepts prerelease versions up to 256 characters', async t => {
+  const { write } = fixture(t);
+  const version = '1.0.0-' + 'a'.repeat(250);
+  write(version);
+  assert.equal((await scan())[0]?.installedVersion, version);
+  for (const invalid of [version + 'b', '1.0.0-01', '1.0.0+meta..data', '9007199254740992.0.0']) {
+    write(invalid);
+    assert.deepEqual(await scan(), []);
+  }
+});
+
+test('#1493 sandbox PATH entries preserve literal POSIX quotes and spaces', { skip: win }, async t => {
+  const { bin } = fixture(t);
+  for (const entry of [bin + ' ', '"' + bin + '"']) {
+    process.env.PATH = entry;
+    assert.deepEqual(await scan(), []);
+  }
+});
+
+test('#1493 a checkout in the launcher directory protects a global npm prefix', { skip: win }, async t => {
+  const { bin } = fixture(t);
+  assert.equal((await scan()).length, 1);
+  fs.mkdirSync(path.join(bin, '.git'));
+  const work = path.join(bin, 'work');
+  fs.mkdirSync(work);
+  const cwd = process.cwd();
+  try {
+    process.chdir(work);
+    assert.deepEqual(await scan(), []);
+  } finally {
+    process.chdir(cwd);
+  }
+});
+
 test('#1493 never update a linked npm package or a launcher outside the sandbox', async t => {
   const { dir, root, launcher } = fixture(t);
   assert.equal((await scan()).length, 1);
@@ -180,11 +214,15 @@ test('#1493 an earlier relative PATH entry shadows a global npm server', async t
     if (!win) {
       process.env.PATH = 'missing/../../npm prefix/bin';
       assert.deepEqual(await scan(), []);
+      process.env.PATH = path.delimiter + bin;
+      assert.deepEqual(await scan(), []); // Empty PATH entry means the current directory.
       process.chdir(bin);
       delete process.env.PATH;
       assert.deepEqual(await scan(), []);
       process.env.PATH = '';
-      assert.equal((await scan()).length, 1);
+      const { mcpPathDir } = await import('../../src/update-target-mcp.js');
+      assert.equal(mcpPathDir(''), bin);
+      assert.deepEqual(await scan(), []); // A launcher in cwd can shadow, but is unsafe to update.
     }
   } finally {
     process.chdir(cwd);
