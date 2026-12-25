@@ -143,6 +143,42 @@ test('#1493 npm accepts prerelease versions up to 256 characters', async t => {
   }
 });
 
+test('#1493 npm version checks compare the full prerelease from the registry and cache', async t => {
+  const { root, write } = fixture(t);
+  // Cache coordination needs a private parent. Linux /tmp is shared.
+  const cacheDir = path.join(root, 'cache');
+  fs.mkdirSync(cacheDir, { mode: 0o700 });
+  const base = '1.0.0-' + 'a'.repeat(60);
+  write(base + '1');
+  const [row] = await scan();
+  for (const [suffix, expected] of [['1', 'up-to-date'], ['2', 'outdated']]) {
+    const checked = { ...row };
+    const result = await checkLatestVersions([checked], {
+      cacheDir, offline: false, includeStars: false, force: true,
+      fetchJson: async () => ({ version: base + suffix }),
+    });
+    assert.equal(result.versionCachePersisted, true);
+    assert.equal(checked.latestVersion, base + suffix);
+    assert.equal(checked.updateStatus, expected);
+    const cached = { ...row };
+    await checkLatestVersions([cached], { cacheDir, offline: true, includeStars: false });
+    assert.equal(cached.latestVersion, base + suffix);
+    assert.equal(cached.updateStatus, expected);
+  }
+});
+
+test('#1493 a sandbox traversal cannot expose a shadowed installation', { skip: win }, async t => {
+  const { root, prefix, bin } = fixture(t);
+  const tools = path.join(root, 'tools');
+  fs.mkdirSync(tools);
+  fs.writeFileSync(path.join(tools, command), 'unrelated', { mode: 0o755 });
+  const traversal = prefix + '/../tools';
+  process.env.PATH = [traversal, bin].join(path.delimiter);
+  assert.deepEqual(await scan(), []);
+  process.env.PATH = [bin, traversal].join(path.delimiter);
+  assert.equal((await scan()).length, 1);
+});
+
 test('#1493 sandbox PATH entries preserve literal POSIX quotes and spaces', { skip: win }, async t => {
   const { bin } = fixture(t);
   for (const entry of [bin + ' ', '"' + bin + '"']) {
@@ -206,8 +242,9 @@ test('#1493 an earlier relative PATH entry shadows a global npm server', async t
   const cwd = process.cwd();
   try {
     process.chdir(tools);
-    delete process.env.HM_SANDBOX_ROOT;
     process.env.PATH = '.' + path.delimiter + bin;
+    assert.deepEqual(await scan(), []);
+    delete process.env.HM_SANDBOX_ROOT;
     assert.deepEqual(await scan(), []);
     process.env.PATH = bin;
     assert.equal((await scan()).length, 1);

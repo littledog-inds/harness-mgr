@@ -4,6 +4,7 @@ import { getCacheDir, IS_WIN } from './platform.js';
 import { readCacheWipeMarkerState, withCacheWipeLockAsync, writeFileAtomic } from './fs-safe.js';
 import { prepareCoordParentAsync } from './coord-parents.js';
 import { isPlainObject, jsonDeepEqual } from './json-equal.js';
+import { validNpmVersion } from './npm-version.js';
 import { getMinimalUserAgent } from './app-version.js';
 import {
   createLinkedTimeoutController,
@@ -122,6 +123,8 @@ function sanitizeNonNegFinite(val, maxVal = Number.MAX_SAFE_INTEGER) {
 
 function sanitizeVersionValue(val) {
   if (typeof val !== 'string') return null;
+  // Registry and cache reads must compare the same complete prerelease identifiers.
+  if (val.length > 64 && validNpmVersion(val)) return val;
   const clean = sanitizeSingleLine(val, 64);
   if (!clean) return null;
   const lower = clean.toLowerCase();
