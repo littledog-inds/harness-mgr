@@ -5,6 +5,8 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { formatWindowsNpmCmdShim } from '../../scripts/lib/fuzz-monkey-shim-runtime.mjs';
+import { readMcpNpmVersion } from '../../src/update-target-mcp.js';
 import { checkLatestVersions } from '../../src/versions.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 import { loadBundledRegistry } from '../../src/registry.js';
@@ -28,7 +30,7 @@ test('#1493 MCP aliases select the catalog id and preserve ambiguity across kind
 });
 
 function fixture(t) {
-  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-1493-')));
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'hm-1493-')));
   t.after(() => rmTemp(root));
   const prefix = path.join(root, 'npm prefix');
   const bin = win ? prefix : path.join(prefix, 'bin');
@@ -39,7 +41,7 @@ function fixture(t) {
   fs.mkdirSync(dir, { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
   fs.writeFileSync(script, 'throw Error("must never run the server")', { mode: 0o755 });
-  if (win) fs.writeFileSync(launcher, '@node "%~dp0\\node_modules\\' + pkg.replace('/', '\\') + '\\index.js" %*\r\n');
+  if (win) fs.writeFileSync(launcher, formatWindowsNpmCmdShim(path.relative(bin, script)));
   else fs.symlinkSync(script, launcher);
   const write = (version, name = pkg) => fs.writeFileSync(manifest, JSON.stringify({ name, version, bin: { [command]: 'index.js' } }));
   write('1.0.0');
@@ -116,8 +118,10 @@ test('#1493 no target for an alias, malformed version, broken manifest, disabled
   assert.equal((await scan()).length, 1);
   write('1.0.0', 'other');
   assert.deepEqual(await scan(), []);
-  write('bad');
-  assert.deepEqual(await scan(), []);
+  for (const version of ['bad', '01.0.0', '1.0.0-alpha..1', '1.0.0 ']) {
+    write(version);
+    assert.deepEqual(await scan(), []);
+  }
   fs.writeFileSync(manifest, '{');
   assert.deepEqual(await scan(), []);
   write('1.0.0');
@@ -156,7 +160,7 @@ test('#1493 npm updates use the checked physical prefix even through a directory
   fs.symlinkSync(prefix, alias, win ? 'junction' : 'dir');
   process.env.PATH = win ? alias : path.join(alias, 'bin');
   const [row] = await scan();
-  assert.equal(row.installRoot, prefix);
+  assert.equal(row.npmPrefix, prefix);
   assert.equal(row.updateAction.args[3], prefix);
 });
 
@@ -188,7 +192,7 @@ test('#1493 an earlier relative PATH entry shadows a global npm server', async t
 });
 
 test('#1493 Windows extension order respects PATHEXT and rejects non-command suffixes', async t => {
-  const { findMcpLauncher } = await import('../../src/update-mcp.js');
+  const { findMcpLauncher } = await import('../../src/update-target-mcp.js');
   const { root } = fixture(t);
   const bat = path.join(root, command + '.bat');
   const cmd = path.join(root, command + '.cmd');
@@ -204,7 +208,7 @@ test('#1493 Windows extension order respects PATHEXT and rejects non-command suf
 });
 
 test('#1493 reject remote and WSL interop directories before probing relative PATH entries', async () => {
-  const { mcpPathDir } = await import('../../src/update-mcp.js');
+  const { mcpPathDir } = await import('../../src/update-target-mcp.js');
   assert.equal(mcpPathDir('.', path.win32, '\\\\server\\share\\tools', false), null);
   assert.equal(mcpPathDir('\\\\?\\C:\\..\\UNC\\server\\share', path.win32, 'C:\\tools', false), null);
   const extended = '\\\\?\\C:\\tools';
@@ -218,7 +222,7 @@ test('#1493 reject remote and WSL interop directories before probing relative PA
 });
 
 test('#1493 absolute MCP paths need no cwd and WSL never probes a mount before traversal', async t => {
-  const { mcpPathDir } = await import('../../src/update-mcp.js');
+  const { mcpPathDir } = await import('../../src/update-target-mcp.js');
   const probe = t.mock.method(fs.realpathSync, 'native', () => '/usr/bin');
   assert.equal(mcpPathDir('../../../usr/bin', path.posix, '/mnt/c/tools', true), null);
   assert.equal(mcpPathDir('../mnt/c/../../usr/bin', path.posix, '/opt', true), null);
@@ -233,27 +237,27 @@ test('#1493 absolute MCP paths need no cwd and WSL never probes a mount before t
   }
 });
 
-test('#1493 Windows npm shims must invoke the declared bin, including with CRLF', async () => {
-  const { matchesMcpShim } = await import('../../src/update-mcp.js');
-  const tail = '\\node_modules\\' + pkg.replace('/', '\\') + '\\dist\\index.js';
-  const match = text => matchesMcpShim(text, pkg, 'dist/index.js');
-  for (const base of ['%dp0%', '%~dp0']) {
-    const call = '"%_prog%" "' + base + tail + '" %*';
-    assert.equal(match('@ECHO off\r\n' + call + '\r\n'), true);
-    assert.equal(match('endLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & ' + call), true);
-    assert.equal(match('rem ' + call), false);
-    assert.equal(match('echo ' + call), false);
-    assert.equal(match('exit /b 0\r\n' + call), false);
-    assert.equal(match('goto elsewhere\r\n' + call), false);
-    assert.equal(match(call + '\r\nother.exe'), false);
-    const head = ['@ECHO off', 'GOTO start', ':find_dp0', 'SET dp0=%~dp0', 'EXIT /b', ':start', 'SETLOCAL',
-      'CALL :find_dp0', '', 'IF EXIST "%dp0%\\node.exe" (', '  SET "_prog=%dp0%\\node.exe"', ') ELSE (',
-      '  SET "_prog=node"', '  SET PATHEXT=%PATHEXT:;.JS;=;%', ')', ''].join('\r\n');
-    assert.equal(match(head + '\r\nendLocal & goto #_undefined_# 2>NUL || title %COMSPEC% & ' + call), true);
-    assert.equal(match(head.replace('_prog=node', '_prog=other') + '\r\n' + call), false);
-    assert.equal(match(call.replace('"%_prog%"', 'other.exe')), false);
-    assert.equal(match(call.replace('index.js', 'other.js')), false);
-    assert.equal(match(call.replace('dist', '..')), false);
-    assert.equal(match(call.replace(base, 'D:\\another-prefix')), false);
+test('#1493 Windows npm shims must invoke the declared bin, including with CRLF', t => {
+  const { root } = fixture(t);
+  const dir = path.join(root, 'node_modules', pkg);
+  const script = path.join(dir, 'index.js');
+  const launcher = path.join(root, command + '.cmd');
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: pkg, version: '1.0.0', bin: { [command]: 'index.js' } }));
+  fs.writeFileSync(script, '');
+  const shim = formatWindowsNpmCmdShim(path.relative(root, script));
+  const version = text => {
+    fs.writeFileSync(launcher, text);
+    return readMcpNpmVersion(dir, pkg, command, launcher, true);
+  };
+  assert.equal(version(shim), '1.0.0');
+  assert.equal(version(shim.replace('%dp0%\\node_modules', '%~dp0\\node_modules')), '1.0.0');
+  for (const prefix of ['rem ', 'echo ', 'exit /b 0\r\n', 'goto elsewhere\r\n']) {
+    assert.equal(version(prefix + shim), null);
   }
+  assert.equal(version(shim + 'other.exe'), null);
+  assert.equal(version(shim.replace('_prog=node', '_prog=other')), null);
+  assert.equal(version(shim.replace('"%_prog%"', 'other.exe')), null);
+  assert.equal(version(shim.replace('index.js', 'other.js')), null);
+  assert.equal(version(shim.replace('%dp0%\\node_modules', 'D:\\another-prefix\\node_modules')), null);
 });
