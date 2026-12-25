@@ -11,7 +11,7 @@ import { collectExcludedCheckoutDirs, isPathInsideExcludedCheckout } from './mux
 import { IS_WIN, IS_WSL } from './platform.js';
 import { getActiveRegistry } from './registry.js';
 import { getSandboxProbeGuard, isSandboxBlockedStub } from './sandbox-probes.js';
-import { validNpmVersion } from './npm-version.js';
+import { validNpmVersion } from './semver.js';
 import { normalizeSafeNpmDir } from './scanner/npm.js';
 import { resolveUpdateAction } from './scanner/update-actions.js';
 import { resolveWindowsNpmNodeShim } from './updater.js';

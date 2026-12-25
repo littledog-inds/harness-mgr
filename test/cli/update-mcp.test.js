@@ -7,7 +7,7 @@ import test from 'node:test';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { formatWindowsNpmCmdShim } from '../../scripts/lib/fuzz-monkey-shim-runtime.mjs';
 import { readMcpNpmVersion } from '../../src/update-target-mcp.js';
-import { checkLatestVersions } from '../../src/versions.js';
+import { checkLatestVersions, compareSemver } from '../../src/versions.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 import { loadBundledRegistry } from '../../src/registry.js';
 import { parseUpdateTargetId } from '../../src/update-target-id.js';
@@ -143,15 +143,23 @@ test('#1493 npm accepts prerelease versions up to 256 characters', async t => {
   }
 });
 
+test('#1493 numeric prerelease comparisons preserve every digit', () => {
+  const lower = '1.0.0-10000000000000019';
+  const higher = '1.0.0-10000000000000020';
+  assert.equal(compareSemver(lower, higher), -1);
+  assert.equal(compareSemver(higher, lower), 1);
+  assert.equal(compareSemver('1.0.0-9', '1.0.0-10'), -1);
+});
+
 test('#1493 npm version checks compare the full prerelease from the registry and cache', async t => {
   const { root, write } = fixture(t);
   // Cache coordination needs a private parent. Linux /tmp is shared.
   const cacheDir = path.join(root, 'cache');
   fs.mkdirSync(cacheDir, { mode: 0o700 });
-  const base = '1.0.0-' + 'a'.repeat(60);
-  write(base + '1');
+  const base = '1.0.0-' + 'a'.repeat(41) + '.';
+  write(base + '10000000000000019');
   const [row] = await scan();
-  for (const [suffix, expected] of [['1', 'up-to-date'], ['2', 'outdated']]) {
+  for (const [suffix, expected] of [['10000000000000019', 'up-to-date'], ['10000000000000020', 'outdated'], ['10000000000000018', 'ahead']]) {
     const checked = { ...row };
     const result = await checkLatestVersions([checked], {
       cacheDir, offline: false, includeStars: false, force: true,
