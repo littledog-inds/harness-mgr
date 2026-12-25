@@ -11,7 +11,8 @@ import { collectExcludedCheckoutDirs, isPathInsideExcludedCheckout } from './mux
 import { IS_WIN, IS_WSL } from './platform.js';
 import { getActiveRegistry } from './registry.js';
 import { getSandboxProbeGuard, isSandboxBlockedStub } from './sandbox-probes.js';
-import { normalizeSafeNpmDir, SAFE_SEMVER_VER_RE } from './scanner/npm.js';
+import { validNpmVersion } from './npm-version.js';
+import { normalizeSafeNpmDir } from './scanner/npm.js';
 import { resolveUpdateAction } from './scanner/update-actions.js';
 import { resolveWindowsNpmNodeShim } from './updater.js';
 import { hostDiscoveryDisabledByEnv } from './scanner/paths.js';
@@ -75,17 +76,6 @@ export function findMcpLauncher(command, dirs, guard, pathExt = IS_WIN ? process
   return null;
 }
 
-// npm permits up to 256 characters. Reject empty identifiers and leading zeroes
-// on numeric prerelease identifiers, but allow zero-padded build metadata.
-function validNpmVersion(version) {
-  if (typeof version !== 'string' || version.length > 256 || !SAFE_SEMVER_VER_RE.test(version)) return false;
-  const [release, build] = version.split('+');
-  const [core, ...prerelease] = release.split('-');
-  if (core.split('.').some(n => /^0\d/.test(n) || !Number.isSafeInteger(Number(n)))) return false;
-  if (build?.split('.').includes('')) return false;
-  return !prerelease.length || prerelease.join('-').split('.').every(id => id && !/^0\d+$/.test(id));
-}
-
 /** @param {string} packageDir @param {string} pkg @param {string} command @param {string} launcher */
 export function readMcpNpmVersion(packageDir, pkg, command, launcher, isWin = IS_WIN) {
   // Reject linked packages, scoped directories and redirected node_modules.
@@ -116,11 +106,14 @@ export function installedMcpTargets() {
   if (!guard && (process.env.HM_SANDBOX_ROOT || hostDiscoveryDisabledByEnv())) return [];
   // Preserve literal POSIX entries. Never resolve a traversal outside the sandbox.
   const raw = (process.env.PATH ?? process.env.Path)?.split(path.delimiter) ?? [];
-  const dirs = [...new Set(raw.flatMap(entry => {
-    if (guard && !IS_WIN && (!path.isAbsolute(entry) || entry.split('/').includes('..'))) return [];
+  const search = new Set();
+  for (const entry of raw) {
+    // An unchecked earlier command can shadow every later installation.
+    if (guard && !IS_WIN && entry.split('/').includes('..')) break;
     const dir = mcpPathDir(entry);
-    return dir && (!guard || guard.contains(dir)) ? [dir] : [];
-  }))];
+    if (dir && (!guard || guard.contains(dir))) search.add(dir);
+  }
+  const dirs = [...search];
   if (!dirs.length) return [];
   const excluded = collectExcludedCheckoutDirs({}, fs, IS_WIN);
   const targets = [];
