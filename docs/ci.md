@@ -211,6 +211,12 @@ Marking a PR Ready (`ready_for_review`) does not restart CI or cancel an active 
 
 The main ruleset requires `CI Gate`, `Dependency Review & Zero-Dep Guard`, and native CodeQL scanning. Merge Queue requests fresh CI and Dependency Review checks on the merge commit via `merge_group: checks_requested`. The separate `pr-ac-gate` job runs on PR events. Its workflow refreshes the PR comment after CI completes. It is not a required queue check.
 
+If `pr-ac-gate` reports `lifecycle=FAIL`, read **Lifecycle checks** in the PR comment. For each linked issue that fails triage:
+
+1. Check the issue's [type, priority, and effort labels](../CONTRIBUTING.md#labels-and-release-notes).
+2. Assign an open milestone if the repository has one.
+3. Check that `triage: needed` is gone before you update the PR. An issue label change alone does not trigger the PR gate.
+
 **Priority over queued drafts.** These workflows run `yield-draft-ci` on `ubuntu-slim` in parallel with other jobs.
 
 - `ci.yml` runs it for each `merge_group` and for non-draft PRs from `release/*` or `chore/release-*` branches in the same repository.
