@@ -132,3 +132,31 @@ test('#1513 a damaged environment does not hide other update targets', async (t)
   writeFileAtomic(lib, 'invalid');
   assert.deepEqual((await scan()).map((row) => row.id), ['mcp-fetch']);
 });
+
+test('#1513 a directory permission error affects only the unreadable uv tool', async (t) => {
+  const layout = sandbox(t);
+  const pkg = 'mcp-server-git';
+  install(layout, pkg);
+  install(layout, 'mcp-server-fetch');
+  const lib = path.join(layout.tools, pkg, win ? 'Lib' : 'lib');
+  const site = path.join(lib, win ? '' : 'python3.13', 'site-packages');
+  const readable = async () => assert.deepEqual((await scan()).map((row) => row.id), ['mcp-fetch']);
+  if (!win && process.getuid?.() !== 0) {
+    fs.chmodSync(site, 0o100);
+    try {
+      await readable();
+    } finally {
+      fs.chmodSync(site, 0o700);
+    }
+  }
+  const original = fs.readdirSync;
+  for (const code of ['EACCES', 'EPERM']) {
+    const stub = t.mock.method(fs, 'readdirSync', (dir, ...args) => {
+      if (dir === site) throw Object.assign(new Error(code), { code });
+      return original(dir, ...args);
+    });
+    await readable();
+    stub.mock.restore();
+  }
+  assert.equal((await scan()).length, 2);
+});

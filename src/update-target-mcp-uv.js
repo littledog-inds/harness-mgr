@@ -91,8 +91,8 @@ export function readMcpUvVersion(root, pkg, command, launcher, windows = IS_WIN)
   try {
     return installedVersion(venv, pkg, windows);
   } catch (err) {
-    // An incomplete or concurrently replaced venv is not evidence of ownership.
-    if (err?.code === 'ENOENT' || err?.code === 'ENOTDIR') return null;
+    // An unreadable or incomplete venv cannot prove ownership. Keep other MCPs scannable.
+    if (['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM'].includes(err?.code)) return null;
     throw err;
   }
 }
