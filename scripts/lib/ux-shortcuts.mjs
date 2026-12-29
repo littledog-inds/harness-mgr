@@ -136,7 +136,7 @@ function predicates(body) {
   return found;
 }
 
-export function checkShortcutUniqueness(readSource = read) {
+export function checkShortcutUniqueness(readSource = read, onScope = undefined) {
   const handlers = new Map();
   const violations = [];
   const report = (message) => violations.push({ rule: 'shortcut-uniqueness', message: 'docs/tui-style-guide.md §7: ' + message });
@@ -205,6 +205,7 @@ export function checkShortcutUniqueness(readSource = read) {
         else bind(key, name);
       }
     }
+    onScope?.(id, [...owners.keys()]);
     if (SHORTCUT_TABS.includes(id)) {
       const registered = new Set();
       for (const { key } of shortcutsForTab(id)) {

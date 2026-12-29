@@ -82,6 +82,7 @@ Claude Code, Codex, Cursor, OpenCode, and Gemini CLI get deep (Tier 1) checks; t
 | [MCP server](./docs/mcp-server.md) | Client setup and the `hm mcp-server` tool reference |
 | [API and JSON contracts](./docs/api.md) | ESM imports and versioned `--json` schemas |
 | [Architecture](./docs/architecture.md) | Module map, layer boundaries, and the v2.17.x refactor |
+| [Interactive interface QA](./docs/continuous-ui-qa.md) | Replay a TUI failure and read the coverage ledger |
 | [CI and releases](./docs/ci.md) | CI matrix, required checks, Fuzz Monkey QA (inspired by Netflix's [Chaos Monkey](https://netflix.github.io/chaosmonkey/)), and the release pipeline |
 | [Visual UX review](./docs/ux-review.md) | Capturing TUI screens as images for review |
 | [Trust index](./docs/trust-index.md) | Generated map of security-boundary code |
