@@ -49,7 +49,7 @@ import {
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 const IS_WIN = process.platform === 'win32';
-const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
+export const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const LOOKUP_TIMEOUT_MS = 30_000;
 const STATUS_TIMEOUT_MS = 60_000;
 
@@ -417,11 +417,12 @@ function killProcessTree(child, { graceful = false, tracked = null } = {}) {
  *
  * @param {string} command
  * @param {string[]} args
- * @param {{ env: Record<string, string | undefined>, cwd: string, timeoutMs: number, termGraceMs?: number, windowsVerbatimArguments?: boolean }} opts
+ * @param {{ env: Record<string, string | undefined>, cwd: string, timeoutMs: number, termGraceMs?: number, windowsVerbatimArguments?: boolean, signal?: AbortSignal }} opts
  * @returns {Promise<{ code: number, stdout: string, stderr: string, timedOut: boolean, json: any }>}
  */
-export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs = TERM_GRACE_MS, windowsVerbatimArguments = false }) {
+export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs = TERM_GRACE_MS, windowsVerbatimArguments = false, signal }) {
   return new Promise((resolve) => {
+    signal?.throwIfAborted();
     let stdout = '';
     let stderr = '';
     let timedOut = false;
@@ -438,10 +439,14 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
     /** @type {ReturnType<typeof spawn> | null} */
     let child = null;
     let cleanupStarted = false;
+    const abort = () => {
+      if (!cleanupStarted && !settled) killProcessTree(child, { tracked: trackedDescendants });
+    };
 
     const finish = (code, extraErr = '') => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', abort);
       if (timer) clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
       if (exitCloseTimer) clearTimeout(exitCloseTimer);
@@ -503,6 +508,7 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
     }
 
     liveChildren.set(child, trackedDescendants);
+    signal?.addEventListener('abort', abort, { once: true });
     child.stdout?.setEncoding('utf8').on('data', (chunk) => {
       if (stdout.length < MAX_CAPTURE_BYTES) stdout += chunk.slice(0, MAX_CAPTURE_BYTES - stdout.length);
     });

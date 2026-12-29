@@ -106,13 +106,29 @@ function published(source, data) {
   return { current, versions, sorted };
 }
 
+/** Parse only complete git ls-remote --tags --refs output. An empty listing is valid.
+ * @param {string} stdout
+ */
+function gitTags(stdout) {
+  if (!stdout) return [];
+  if (!stdout.endsWith('\n')) return null;
+  const tags = [];
+  for (const line of stdout.split(/\r?\n/).slice(0, -1)) {
+    const match = /^(?:[0-9a-f]{40}|[0-9a-f]{64})\trefs\/tags\/([^\x00-\x20\x7f]+)$/.exec(line);
+    if (!match) return null;
+    tags.push({ name: match[1] });
+  }
+  return tags;
+}
+
 /**
  * Use the oldest stable release within the requested window below the registry's current
  * version. Ignore higher versions on other channels. Never invent a missing patch number.
  * @param {any} item
- * @param {{maxAgeReleases?: number, fetchImpl?: typeof fetch, signal?: AbortSignal}} [opts]
+ * @param {{maxAgeReleases?: number, fetchImpl?: typeof fetch, signal?: AbortSignal,
+ * listSkillTags?: (repo: string, timeoutMs: number, signal: AbortSignal) => Promise<string | null>}} [opts]
  */
-export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchImpl = fetch, signal } = {}) {
+export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchImpl = fetch, signal, listSkillTags } = {}) {
   if (!Number.isSafeInteger(maxAgeReleases) || maxAgeReleases < 1) throw new RangeError('Invalid release window');
   const spec = downlevelSource(item);
   if (spec.status !== 'supported') return spec;
@@ -120,7 +136,9 @@ export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchI
   const failure = (reason) => ({ status: /** @type {const} */ ('failed'), source, reason });
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  const timer = setTimeout(cancel, 30_000);
+  const timeoutMs = 30_000;
+  const deadline = performance.now() + timeoutMs;
+  const timer = setTimeout(cancel, timeoutMs);
   signal?.addEventListener('abort', cancel, { once: true });
   try {
     signal?.throwIfAborted();
@@ -132,11 +150,24 @@ export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchI
         Accept: source === 'npm' ? 'application/vnd.npm.install-v1+json' : 'application/json',
       },
     });
-    if (!res.ok) {
+    let data;
+    if (res.ok) {
+      data = await res.json();
+    } else {
       await res.body?.cancel();
-      return failure('registry-http');
+      controller.signal.throwIfAborted();
+      // Anonymous GitHub API quotas are shared across runners. Git advertises the
+      // same skill tags without a token, but cannot substitute for release metadata.
+      const transient = [403, 408, 429].includes(res.status) || res.status >= 500;
+      if (source !== 'skill' || !transient || !listSkillTags) return failure('registry-http');
+      const remaining = Math.floor(deadline - performance.now());
+      if (remaining <= 0) return failure('registry-timeout');
+      const stdout = await listSkillTags(name, remaining, controller.signal);
+      controller.signal.throwIfAborted();
+      if (stdout === null) return failure('registry-http');
+      data = gitTags(stdout);
     }
-    const catalog = published(source, await res.json());
+    const catalog = published(source, data);
     if (!catalog) return failure('invalid-metadata');
     const { current, sorted, versions } = catalog;
     if (STABLE.test(current) && source === 'npm' && !versions.has(current)) return failure('invalid-metadata');
