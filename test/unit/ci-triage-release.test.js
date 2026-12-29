@@ -166,7 +166,7 @@ test('AI triage sends single-issue and sweep runs to matching pinned helper with
 });
 
 for (const job of ['triage', 'sweep']) {
-  test(`#1443: ${job} uses Jev and no longer asks for the retired GitHub Models`, () => {
+  test(`#1510: ${job} uses Jev without a model fallback`, () => {
     const block = workflow.split(`\n  ${job}:\n`)[1].split(/\n  [\w-]+:/)[0];
     const [call, options] = block.split('\n    with:\n');
     const [inputs, secrets] = options.split('\n    secrets:\n');
