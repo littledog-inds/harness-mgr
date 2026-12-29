@@ -590,7 +590,7 @@ test('#632 a failed kind scan is never reported as "nothing to update" or "not i
 test('#632 hm update lists update kinds in help and examples', async () => {
   const { findCommandSpec } = await import('../../src/cli/shared.js');
   const spec = findCommandSpec('update');
-  assert.match(spec.summary, /utility, language server, npm MCP server, or app/);
+  assert.match(spec.summary, /utility, language server, npm or uv MCP server, or app/);
   assert.ok(spec.examples.includes('hm update mcp:supabase --check'));
   assert.ok(spec.examples.includes('hm update lsp:pyright'));
   assert.match(fs.readFileSync(path.join(ROOT, 'man', 'hm.1'), 'utf8'), /lsp:pyright/);

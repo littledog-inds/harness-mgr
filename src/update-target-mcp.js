@@ -1,17 +1,19 @@
 // MCP registration alone can mean a remote server or an on-demand npx invocation.
-// Only update a global npm package whose declared bin owns the active PATH command.
+// Only update a package whose declared entry point owns the active PATH command.
 import fs from 'node:fs';
 import path from 'node:path';
 import { isEntrySupportedInEnvironment } from './discover.js';
 import { getWinPathExts, lstatSafe, readRegularFileNoFollowSafe, realpathSafe } from './fs-safe.js';
 import { sanitizeNpmPkgName } from './package-names.js';
 import { IS_WIN } from './platform.js';
+import { getUvToolDirCandidates, isWindowsPythonToolLauncherPath } from './python-tool-owner.js';
+import { readMcpUvVersion, uvMcpPackage } from './update-target-mcp-uv.js';
 import { getActiveRegistry } from './registry.js';
 import { getSandboxProbeGuard } from './sandbox-probes.js';
 import { normalizeSafeNpmDir, SAFE_SEMVER_VER_RE } from './scanner/npm.js';
 import { resolveUpdateAction } from './scanner/update-actions.js';
 import { resolveWindowsNpmNodeShim } from './updater.js';
-import { findCommandInDirs, parseSafePathDirs } from './utilities/paths.js';
+import { findCommandInDirs, HOME, isDirSafeForProbe, parseSafePathDirs } from './utilities/paths.js';
 
 /** @param {string} packageDir @param {string} pkg @param {string} command @param {string} launcher */
 export function readMcpNpmVersion(packageDir, pkg, command, launcher, isWin = IS_WIN) {
@@ -41,18 +43,37 @@ export function readMcpNpmVersion(packageDir, pkg, command, launcher, isWin = IS
 export function installedMcpTargets() {
   const guard = getSandboxProbeGuard();
   if (process.env.HM_SANDBOX_ROOT && !guard) return [];
-  const { dirs, safeProbeDirs } = parseSafePathDirs(process.env.PATH || process.env.Path);
+  const { dirs, safeProbeDirs, excludedRoots } = parseSafePathDirs(process.env.PATH || process.env.Path);
   const searchDirs = guard ? dirs.filter(guard.contains) : dirs;
   const exts = IS_WIN ? getWinPathExts().filter((ext) => /^\.[a-z0-9]+$/.test(ext)) : [];
   const targets = [];
   for (const item of getActiveRegistry().mcps || []) {
-    const pkg = sanitizeNpmPkgName(item.npmPkg);
+    const uv = uvMcpPackage(item.install);
+    const pkg = uv || sanitizeNpmPkgName(item.npmPkg);
     const command = item.mcpConfig?.command;
     if (!pkg || item.archived || item.mcpConfig?.transport !== 'stdio' || !isEntrySupportedInEnvironment(item, 'mcp') ||
         typeof command !== 'string' || !/^[a-zA-Z0-9][a-zA-Z0-9._-]{0,127}$/.test(command)) continue;
     // A checkout launcher shadows later global copies even though we cannot update it.
     const hit = findCommandInDirs([command], searchDirs, exts, { sandboxGuard: guard });
-    if (!hit || !safeProbeDirs.includes(hit.dir) || (IS_WIN ? hit.ext !== '.cmd' : path.basename(hit.dir) !== 'bin')) continue;
+    if (!hit || !safeProbeDirs.includes(hit.dir)) continue;
+    if (uv) {
+      if (IS_WIN && (hit.ext !== '.exe' || !isWindowsPythonToolLauncherPath(hit.path, { home: HOME, manager: 'uv' }))) continue;
+      const [root] = getUvToolDirCandidates({ home: HOME });
+      if (!root || !isDirSafeForProbe(root, excludedRoots) || (guard && !guard.contains(root))) continue;
+      const tools = realpathSafe(root);
+      if (!tools || !isDirSafeForProbe(tools, excludedRoots)) continue;
+      const installedVersion = readMcpUvVersion(tools, uv, command, hit.path);
+      if (!installedVersion) continue;
+      const owner = { packageManager: 'uv', packageName: uv };
+      const updateAction = resolveUpdateAction(owner);
+      if (!updateAction?.cmd) continue;
+      targets.push({
+        kind: 'mcp', id: item.id, name: item.name, command, installed: true, installedVersion,
+        ...owner, updateAction, latestSource: { type: 'pypi', pkg: uv }, latestVersion: null, updateStatus: 'unknown',
+      });
+      continue;
+    }
+    if (IS_WIN ? hit.ext !== '.cmd' : path.basename(hit.dir) !== 'bin') continue;
     const prefix = IS_WIN ? hit.dir : path.dirname(hit.dir);
     const npmPrefix = normalizeSafeNpmDir(realpathSafe(prefix), IS_WIN);
     if (!npmPrefix || (guard && !guard.contains(npmPrefix))) continue;

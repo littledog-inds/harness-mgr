@@ -1,5 +1,5 @@
 /**
- * Scan the non-harness `hm update` targets (#632): utilities, language servers, npm MCP servers, and desktop apps.
+ * Scan the non-harness `hm update` targets (#632): utilities, language servers, npm or uv MCP servers, and desktop apps.
  * Each target carries an `updateAction` for its owning package manager and an `updateStatus`
  * (`outdated` only when the latest version is known), so `hm update --all` can pick them up.
  */

@@ -33,7 +33,7 @@ test('all four categories plan offline on Windows, macOS, Linux and WSL', async 
       assert.equal(result.status, 'dry-run', platform + id);
       assert.equal(result.source, id === 'skill-superpowers' ? 'skill' : 'npm');
     }
-    for (const id of ['mcp-fetch', 'lsp-ruff', 'util-gitingest']) {
+    for (const id of ['mcp-fetch', 'mcp-git', 'mcp-sqlite', 'lsp-ruff', 'util-gitingest']) {
       assert.equal((await exerciseUpgrade(items.find((item) => item.id === id), { dryRun: true })).source, 'pypi');
     }
   }
