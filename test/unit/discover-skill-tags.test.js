@@ -66,3 +66,51 @@ test('#1516 abort during fallback discards the result and never selects a pin', 
   git.resolve({ code: 0, timedOut: false, stdout: ref('v1.0.0') + ref('v2.0.0') });
   assert.deepEqual(await pending, { status: 'failed', source: 'skill', reason: 'cancelled' });
 });
+
+test('#1516 a secondary GitHub limit can leave quota and omit Retry-After', async () => {
+  const pin = await resolveDownlevelVersion(skill, {
+    fetchImpl: async () => Response.json({ message: 'You have exceeded a secondary rate limit.' },
+      { status: 403, headers: { 'x-ratelimit-remaining': '10' } }),
+    runCmd: async () => ({ code: 0, stdout: '', timedOut: false }),
+  });
+  assert.equal(pin.reason, 'no-stable-current');
+  for (const message of ['Access denied', 'secondary rate limit' + 'x'.repeat(8192)]) {
+    const denied = await resolveDownlevelVersion(skill, {
+      fetchImpl: async () => Response.json({ message }, { status: 403 }),
+      runCmd: async () => ({ code: 0, stdout: '', timedOut: false }),
+    });
+    assert.equal(denied.reason, 'registry-http');
+  }
+});
+
+test('#1516 unrelated Unicode tags do not invalidate stable releases', async () => {
+  const pin = await resolveDownlevelVersion(skill, {
+    fetchImpl: http(429),
+    runCmd: async () => ({ code: 0, timedOut: false, stdout: ref('a\u00a0b') + ref('v1.0.0') + ref('v1.1.0') }),
+  });
+  assert.equal(pin.ref, 'v1.0.0');
+});
+
+test('#1516 a Git timeout retains the original HTTP status', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const pin = await resolveDownlevelVersion(skill, {
+    fetchImpl: http(429),
+    runCmd: async () => {
+      t.mock.timers.tick(30_000);
+      return { code: -1, stdout: '', timedOut: true };
+    },
+  });
+  assert.equal(pin.reason, 'registry-timeout');
+  assert.equal(pin.httpStatus, 429);
+});
+
+test('#1516 cancellation during HTTP body cleanup takes precedence for all registries', async () => {
+  for (const item of [skill, { npmPkg: 'example' }]) {
+    const controller = new AbortController();
+    const body = new ReadableStream({ cancel: () => controller.abort() });
+    const pin = await resolveDownlevelVersion(item, {
+      signal: controller.signal, fetchImpl: async () => new Response(body, { status: 429 }),
+    });
+    assert.equal(pin.reason, 'cancelled');
+  }
+});

@@ -197,6 +197,14 @@ test('#1516 the CLI checks a real untagged Git repository when GitHub throttles 
 test('#1516 Remotion across platform catalogs keeps failed lookups visible without leaking output', async () => {
   for (const [platform, isWsl] of [['linux', false], ['linux', true], ['darwin', false], ['win32', false]]) {
     const item = loadDiscoverCatalogForPlatform({ platform, isWsl }).find((i) => i.id === remotionId);
+    let calls = 0;
+    const denied = await exerciseUpgrade(item, {
+      fetchImpl: async () => new Response('private', { status: 403 }),
+      runCmd: async () => { calls++; throw new Error('unexpected Git retry'); },
+    });
+    assert.equal(calls, 0);
+    assert.equal(denied.reason, 'registry-http');
+    assert.equal(denied.httpStatus, 403);
     const row = await exerciseUpgrade(item, { fetchImpl, runCmd: async () => ({
       code: 128, stderr: 'private', stdout: '', timedOut: false,
     }) });
@@ -205,10 +213,34 @@ test('#1516 Remotion across platform catalogs keeps failed lookups visible witho
     assert.equal(row.exitCode, 128);
     assert.equal(row.httpStatus, 403);
     assert.doesNotMatch(JSON.stringify(row), /private/);
-    const detail = (httpStatus) => upgradeFailures([upgradeReport({
-      platform, isWsl, dryRun: false, maxAgeReleases: 1, results: [{ ...row, httpStatus }],
+    const detail = (httpStatus, reason = row.reason, exitCode = row.exitCode) => upgradeFailures([upgradeReport({
+      platform, isWsl, dryRun: false, maxAgeReleases: 1, results: [{ ...row, httpStatus, reason, exitCode }],
     })])[0].detail;
     assert.match(detail(row.httpStatus), /registry-unavailable http=403 exit=128$/);
+    assert.match(detail(denied.httpStatus, denied.reason, null), /registry-http http=403$/);
+    assert.match(detail(429, 'registry-timeout', null), /registry-timeout http=429$/);
     for (const invalid of ['403 private', 200, 600, 403.5]) assert.match(detail(invalid), /registry-unavailable exit=128$/);
   }
+});
+
+test('#1516 cancellation stops a pending Git probe before sandbox cleanup', async () => {
+  const item = loadDiscoverCatalogForPlatform().find((i) => i.id === remotionId);
+  const controller = new AbortController();
+  let work;
+  let result;
+  const row = await exerciseUpgrade(item, {
+    signal: controller.signal, fetchImpl,
+    runCmd: async (_file, _args, opts) => {
+      work = opts.cwd;
+      const pending = runSubprocess(process.execPath, ['-e', 'setInterval(() => {}, 60000)'],
+        { ...opts, timeoutMs: 5000 });
+      controller.abort();
+      result = await pending;
+      return result;
+    },
+  });
+  assert.equal(row.reason, 'cancelled');
+  assert.equal(result.timedOut, false);
+  assert.notEqual(result.code, 0);
+  assert.ok(!fs.existsSync(work));
 });

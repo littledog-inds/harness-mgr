@@ -1,5 +1,6 @@
 // Published stable releases only. Never turn a failed registry request into a coverage skip.
 import { compareSemver } from '../../src/versions.js';
+import { readResponseBytesLimited } from '../../src/registry.js';
 import {
   createItemSandbox, executableInvocation, findHostExecutable, MAX_CAPTURE_BYTES, removeSandbox, runSubprocess,
 } from '../discover-live-install-qa.mjs';
@@ -110,11 +111,31 @@ function published(source, data) {
   return { current, versions, sorted };
 }
 
-/** @typedef {{runCmd?: typeof runSubprocess, hostEnv?: Record<string,string|undefined>}} GitOptions */
+/** @typedef {{runCmd?: typeof runSubprocess, hostEnv?: Record<string,string|undefined>, signal?: AbortSignal}} GitOptions */
+
+/** GitHub can signal a secondary limit in the message alone. Never log the body.
+ * @param {Response} res */
+async function shouldCheckGitTags(res) {
+  const limited = res.status === 429 || (res.status === 403 &&
+    (res.headers?.get('x-ratelimit-remaining') === '0' || res.headers?.has('retry-after')));
+  if (limited || res.status !== 403) {
+    await res.body?.cancel();
+    return limited || (res.status >= 500 && res.status <= 599);
+  }
+  if (!res.body) return false;
+  const body = await readResponseBytesLimited(res, 8192);
+  if (!body.ok) return false;
+  try {
+    const message = JSON.parse(new TextDecoder().decode(body.bytes))?.message;
+    return typeof message === 'string' && /secondary rate limit|API rate limit exceeded/i.test(message);
+  } catch {
+    return false; // A non-JSON 403 is not evidence of throttling.
+  }
+}
 
 // Public Git refs are independent of the API quota. Only a complete listing proves a repo has no tags.
 /** @param {any} item @param {string} name @param {GitOptions} opts @param {number} deadline */
-async function gitSkillTags(item, name, { runCmd = runSubprocess, hostEnv }, deadline) {
+async function gitSkillTags(item, name, { runCmd = runSubprocess, hostEnv, signal }, deadline) {
   const git = findHostExecutable('git', { hostEnv });
   if (!git) return { reason: 'missing-toolchain' };
   const { root, env, layout } = createItemSandbox({ item, modeInfo: classifyExecutionMode(item), hostEnv });
@@ -135,7 +156,7 @@ async function gitSkillTags(item, name, { runCmd = runSubprocess, hostEnv }, dea
       const args = ['ls-remote', '--tags', '--refs', '--', `https://github.com/${name}.git`];
       const call = executableInvocation(git, args, env, process.platform);
       result = await runCmd(call.command, call.args, {
-        env, cwd: layout.work, timeoutMs, windowsVerbatimArguments: call.windowsVerbatimArguments,
+        env, cwd: layout.work, timeoutMs, windowsVerbatimArguments: call.windowsVerbatimArguments, signal,
       });
     }
   } finally {
@@ -154,7 +175,7 @@ async function gitSkillTags(item, name, { runCmd = runSubprocess, hostEnv }, dea
  * Use the oldest stable release within the requested window below the registry's current
  * version. Ignore higher versions on other channels. Never invent a missing patch number.
  * @param {any} item
- * @param {GitOptions & {maxAgeReleases?: number, fetchImpl?: typeof fetch, signal?: AbortSignal}} [opts]
+ * @param {GitOptions & {maxAgeReleases?: number, fetchImpl?: typeof fetch}} [opts]
  */
 export async function resolveDownlevelVersion(item, opts = {}) {
   const { maxAgeReleases = 1, fetchImpl = fetch, signal } = opts;
@@ -162,7 +183,9 @@ export async function resolveDownlevelVersion(item, opts = {}) {
   const spec = downlevelSource(item);
   if (spec.status !== 'supported') return spec;
   const { source, name } = spec;
-  const failure = (reason) => ({ status: /** @type {const} */ ('failed'), source, reason });
+  let httpStatus;
+  const failure = (reason) => ({ status: /** @type {const} */ ('failed'), source, reason,
+    ...(httpStatus && reason !== 'cancelled' ? { httpStatus } : {}) });
   const controller = new AbortController();
   const cancel = () => controller.abort();
   const timeoutMs = 30_000;
@@ -180,16 +203,18 @@ export async function resolveDownlevelVersion(item, opts = {}) {
       },
     });
     if (!res.ok) {
-      await res.body?.cancel();
-      controller.signal.throwIfAborted();
-      const limited = res.status === 429 || (res.status === 403 &&
-        (res.headers?.get('x-ratelimit-remaining') === '0' || res.headers?.has('retry-after')));
-      if (source !== 'skill' || !(limited || (res.status >= 500 && res.status <= 599))) {
-        return { ...failure('registry-http'), httpStatus: res.status };
+      httpStatus = res.status;
+      if (source !== 'skill') {
+        await res.body?.cancel();
+        controller.signal.throwIfAborted();
+        return failure('registry-http');
       }
-      const refs = await gitSkillTags(item, name, opts, deadline);
+      const retry = await shouldCheckGitTags(res);
       controller.signal.throwIfAborted();
-      if ('reason' in refs) return { ...failure(refs.reason), ...refs, httpStatus: res.status };
+      if (!retry) return failure('registry-http');
+      const refs = await gitSkillTags(item, name, { ...opts, signal: controller.signal }, deadline);
+      controller.signal.throwIfAborted();
+      if ('reason' in refs) return { ...failure(refs.reason), ...refs };
       // Only a successful, untruncated command can establish that the repository has no tags.
       if (refs.stdout === '') return selectRelease(spec, [], maxAgeReleases);
       const pin = resolveSkillRefs(spec, refs.stdout, maxAgeReleases);
@@ -215,7 +240,7 @@ export function resolveSkillRefs(spec, stdout, maxAgeReleases = 1) {
   if (spec.source !== 'skill' || !Number.isSafeInteger(maxAgeReleases) || maxAgeReleases < 1) return invalid;
   if (!stdout.endsWith('\n')) return invalid;
   for (const line of stdout.split(/\r?\n/).slice(0, -1)) {
-    const match = /^(?:[a-f0-9]{40}|[a-f0-9]{64})\trefs\/tags\/(\S+)$/.exec(line);
+    const match = /^(?:[a-f0-9]{40}|[a-f0-9]{64})\trefs\/tags\/([^\x00-\x20\x7f]+)$/.exec(line);
     if (!match) return invalid;
     tags.push({ name: match[1] });
   }

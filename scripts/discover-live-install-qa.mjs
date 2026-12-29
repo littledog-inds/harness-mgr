@@ -433,10 +433,10 @@ function killProcessTree(child, { graceful = false, tracked = null } = {}) {
  *
  * @param {string} command
  * @param {string[]} args
- * @param {{ env: Record<string, string | undefined>, cwd: string, timeoutMs: number, termGraceMs?: number, windowsVerbatimArguments?: boolean }} opts
+ * @param {{ env: Record<string, string | undefined>, cwd: string, timeoutMs: number, termGraceMs?: number, windowsVerbatimArguments?: boolean, signal?: AbortSignal }} opts
  * @returns {Promise<{ code: number, stdout: string, stderr: string, timedOut: boolean, json: any }>}
  */
-export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs = TERM_GRACE_MS, windowsVerbatimArguments = false }) {
+export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs = TERM_GRACE_MS, windowsVerbatimArguments = false, signal }) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -454,10 +454,13 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
     /** @type {ReturnType<typeof spawn> | null} */
     let child = null;
     let cleanupStarted = false;
+    let stopping = false;
+    const abort = () => stop(false);
 
     const finish = (code, extraErr = '') => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', abort);
       if (timer) clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
       if (exitCloseTimer) clearTimeout(exitCloseTimer);
@@ -479,7 +482,7 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
         clearTimeout(exitCloseTimer);
         exitCloseTimer = null;
       }
-      if (timedOut && !IS_WIN) {
+      if (stopping && !IS_WIN) {
         if (graceTimer) {
           clearTimeout(graceTimer);
           graceTimer = null;
@@ -505,6 +508,7 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
     };
 
     try {
+      if (signal?.aborted) return finish(-1);
       child = spawn(command, args, {
         cwd,
         env,
@@ -527,8 +531,11 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
     });
     child.stdin?.end();
 
-    timer = setTimeout(() => {
-      timedOut = true;
+    function stop(timeout) {
+      if (settled || cleanupStarted || stopping) return;
+      stopping = true;
+      timedOut = timeout;
+      if (timer) clearTimeout(timer);
       if (IS_WIN) {
         killProcessTree(child, { graceful: false });
         return;
@@ -540,7 +547,9 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
       graceTimer = setTimeout(() => {
         killProcessTree(child, { graceful: false, tracked: trackedDescendants });
       }, termGraceMs);
-    }, timeoutMs);
+    }
+    timer = setTimeout(() => stop(true), timeoutMs);
+    signal?.addEventListener('abort', abort, { once: true });
 
     child.once('error', (err) => finish(-1, String(err?.message || err)));
     child.once('exit', (code) => {
