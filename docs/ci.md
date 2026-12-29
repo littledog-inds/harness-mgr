@@ -307,7 +307,7 @@ Without a command, `hm status` cannot detect the utility for an upgrade.
 
 For MCPs and LSPs, the runner checks the sandbox configuration and package launchers.
 The sandbox blocks LSP version probes. For uv language servers, the runner caches the version from `uv pip show` against the launcher signature.
-If the GitHub tags API rate-limits a skill lookup or returns a server error, the runner checks public tags with `git ls-remote`.
+For skill packs, the runner checks public tags with `git ls-remote` if the GitHub tags API returns HTTP 429, a rate-limit 403, or a 5xx error.
 The Git check uses the time left in the 30-second lookup limit. If both checks fail, the report includes the HTTP status.
 If neither release contains a `SKILL.md` file, the runner reports `unpinnable` with reason `no-skill-manifests`.
 If either release contains a `SKILL.md` file, both releases must contain every catalog skill.

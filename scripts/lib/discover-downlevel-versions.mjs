@@ -2,10 +2,10 @@
 import { compareSemver } from '../../src/versions.js';
 import { readResponseBytesLimited } from '../../src/registry.js';
 import {
-  createItemSandbox, executableInvocation, findHostExecutable, MAX_CAPTURE_BYTES, removeSandbox, runSubprocess,
+  createItemSandbox, executableInvocation, findHostExecutable, removeSandbox, runSubprocess,
 } from '../discover-live-install-qa.mjs';
 import { diagnosticCode } from './discover-upgrade-report.mjs';
-import { classifyExecutionMode, normalizeCmdBase } from './discover-live-core.mjs';
+import { classifyExecutionMode, MAX_CAPTURE_BYTES, normalizeCmdBase } from './discover-live-core.mjs';
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,213}$/i;
 const REPO = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_][a-z0-9_.-]{0,99}$/i;
@@ -238,8 +238,9 @@ export function resolveSkillRefs(spec, stdout, maxAgeReleases = 1) {
   const tags = [];
   const invalid = { status: /** @type {const} */ ('failed'), source: 'skill', reason: 'invalid-metadata' };
   if (spec.source !== 'skill' || !Number.isSafeInteger(maxAgeReleases) || maxAgeReleases < 1) return invalid;
-  if (!stdout.endsWith('\n')) return invalid;
+  if (stdout.length >= MAX_CAPTURE_BYTES || !stdout.endsWith('\n')) return invalid;
   for (const line of stdout.split(/\r?\n/).slice(0, -1)) {
+    // Git forbids ASCII spaces and controls, but permits Unicode whitespace in refs.
     const match = /^(?:[a-f0-9]{40}|[a-f0-9]{64})\trefs\/tags\/([^\x00-\x20\x7f]+)$/.exec(line);
     if (!match) return invalid;
     tags.push({ name: match[1] });

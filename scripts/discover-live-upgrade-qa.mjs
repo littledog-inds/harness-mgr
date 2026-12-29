@@ -256,7 +256,7 @@ export async function exerciseUpgrade(item, opts = {}) {
         tags.set(version, taggedSkills(dir, item.skillIds));
       }
       // Some repositories added skills on the default branch after both releases.
-      if (!tags.get(prior) && !tags.get(current)) {
+      if (tags.get(prior) === null && tags.get(current) === null) {
         return { ...base, status: 'unpinnable', reason: 'no-skill-manifests' };
       }
       if ([prior, current].some((v) => tags.get(v)?.size !== item.skillIds.length)) return fail('incomplete-skill-tag');
