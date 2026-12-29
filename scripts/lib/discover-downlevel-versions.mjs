@@ -136,17 +136,7 @@ export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchI
       await res.body?.cancel();
       return failure('registry-http');
     }
-    const catalog = published(source, await res.json());
-    if (!catalog) return failure('invalid-metadata');
-    const { current, sorted, versions } = catalog;
-    if (STABLE.test(current) && source === 'npm' && !versions.has(current)) return failure('invalid-metadata');
-    if (!versions.has(current)) return { ...skip('no-stable-current'), source };
-    const older = sorted.slice(sorted.indexOf(current) + 1);
-    if (!older.length) return { ...skip('no-prior-release'), source };
-    const age = Math.min(maxAgeReleases, older.length);
-    const prior = older[age - 1];
-    return { status: /** @type {const} */ ('resolved'), source, name, current, prior, ref: versions.get(prior), age,
-      ...(source === 'skill' ? { currentRef: versions.get(current) } : {}) };
+    return selectRelease(spec, await res.json(), maxAgeReleases);
   } catch {
     if (signal?.aborted) return failure('cancelled');
     return failure(controller.signal.aborted ? 'registry-timeout' : 'registry-unavailable');
@@ -154,4 +144,37 @@ export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchI
     clearTimeout(timer);
     signal?.removeEventListener('abort', cancel);
   }
+}
+
+/** Parse only complete git ls-remote --tags --refs records. Never use a ref as an
+ * installer argument until it passes the same stable-version filter as API tags.
+ * @param {{source:string, name:string}} spec @param {string} stdout @param {number} [maxAgeReleases]
+ */
+export function resolveSkillRefs(spec, stdout, maxAgeReleases = 1) {
+  const tags = [];
+  const invalid = { status: /** @type {const} */ ('failed'), source: 'skill', reason: 'invalid-metadata' };
+  if (spec.source !== 'skill' || !Number.isSafeInteger(maxAgeReleases) || maxAgeReleases < 1) return invalid;
+  if (!stdout.endsWith('\n')) return invalid;
+  for (const line of stdout.split(/\r?\n/).slice(0, -1)) {
+    const match = /^(?:[a-f0-9]{40}|[a-f0-9]{64})\trefs\/tags\/(\S+)$/.exec(line);
+    if (!match) return invalid;
+    tags.push({ name: match[1] });
+  }
+  return selectRelease(spec, tags, maxAgeReleases);
+}
+
+/** @param {{source:string, name:string}} spec @param {any} data @param {number} maxAgeReleases */
+function selectRelease({ source, name }, data, maxAgeReleases) {
+  const failure = (reason) => ({ status: /** @type {const} */ ('failed'), source, reason });
+  const catalog = published(source, data);
+  if (!catalog) return failure('invalid-metadata');
+  const { current, sorted, versions } = catalog;
+  if (STABLE.test(current) && source === 'npm' && !versions.has(current)) return failure('invalid-metadata');
+  if (!versions.has(current)) return { ...skip('no-stable-current'), source };
+  const older = sorted.slice(sorted.indexOf(current) + 1);
+  if (!older.length) return { ...skip('no-prior-release'), source };
+  const age = Math.min(maxAgeReleases, older.length);
+  const prior = older[age - 1];
+  return { status: /** @type {const} */ ('resolved'), source, name, current, prior, ref: versions.get(prior), age,
+    ...(source === 'skill' ? { currentRef: versions.get(current) } : {}) };
 }
