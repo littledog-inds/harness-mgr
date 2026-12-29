@@ -17,12 +17,11 @@ jobs:
       github.event.pull_request.head.repo.full_name == github.repository
     permissions:
       actions: read
-      checks: read
       issues: write
       pull-requests: read
-    uses: littledog-inds/.github/.github/workflows/pr-ac-checkoff-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
+    uses: littledog-inds/.github/.github/workflows/pr-ac-checkoff-reusable.yml@c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb # zizmor: ignore[ref-version-mismatch] untagged commit without GitHub Models
     with:
       pr_number: ${{ format('{0}', github.event.pull_request.number) }}
-      helper_ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
+      helper_ref: 'c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb'
     secrets:
       typesafe_api_key: ${{ secrets.TYPESAFE_API_KEY }}

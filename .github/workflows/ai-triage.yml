@@ -27,7 +27,6 @@ jobs:
     permissions:
       contents: read
       issues: write
-      models: read
     # Match the pinned helper's trusted login and its stable GitHub account ID.
     if: >-
       (github.event_name == 'workflow_dispatch' && inputs.issue_number != '') ||
@@ -39,12 +38,11 @@ jobs:
          (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' ||
           (github.event.comment.user.login == 'ariel-ookla-ride' && github.event.comment.user.id == 42082417)) &&
          (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))))
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@a5f29e7260aec6c11c5e598e0774c9f6d20d9e6f # zizmor: ignore[ref-version-mismatch] untagged commit with Jev primary support
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb # zizmor: ignore[ref-version-mismatch] untagged commit without GitHub Models
     with:
       issue_number: ${{ format('{0}', github.event.issue.number || inputs.issue_number) }}
-      helper_ref: 'a5f29e7260aec6c11c5e598e0774c9f6d20d9e6f'
+      helper_ref: 'c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb'
       jev_mode: 'primary'
-      model: 'openai/gpt-4.1-mini'
       trigger_mode: ${{ github.event_name == 'issues' && 'opened' || 'command' }}
       comment_id: ${{ format('{0}', github.event.comment.id || '') }}
     secrets:
@@ -54,15 +52,13 @@ jobs:
     permissions:
       contents: read
       issues: write
-      models: read
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.issue_number == '')
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@a5f29e7260aec6c11c5e598e0774c9f6d20d9e6f # zizmor: ignore[ref-version-mismatch] untagged commit with Jev primary support
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb # zizmor: ignore[ref-version-mismatch] untagged commit without GitHub Models
     with:
-      helper_ref: 'a5f29e7260aec6c11c5e598e0774c9f6d20d9e6f'
+      helper_ref: 'c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb'
       jev_mode: 'primary'
-      model: 'openai/gpt-4.1-mini'
       trigger_mode: 'sweep'
       max_sweep_issues: '5'
     secrets:
