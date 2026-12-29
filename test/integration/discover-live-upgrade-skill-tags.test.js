@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { pathToFileURL } from 'node:url';
+import { buildSafeCmdBatchArgs } from '../../src/updater.js';
 import { writeFileAtomic } from '../../src/fs-safe.js';
 import { MAX_CAPTURE_BYTES, runSubprocess } from '../../scripts/discover-live-install-qa.mjs';
 import { exerciseUpgrade, main } from '../../scripts/discover-live-upgrade-qa.mjs';
@@ -17,6 +18,28 @@ const item = loadDiscoverCatalogForPlatform().find((i) => i.id === id);
 const url = 'https://github.com/' + item.skillRepo + '.git';
 const unavailable = async () => new Response('private diagnostic', { status: 429 });
 
+function gitArgs(args, opts) {
+  if (!opts.windowsVerbatimArguments) return args;
+  // executableInvocation rejects embedded quotes and percent signs for batch files.
+  const [wrapper, ...argv] = args[3].slice(2, -2).split('" "');
+  assert.match(wrapper, /[\\/]git\.cmd$/i);
+  assert.deepEqual(args, buildSafeCmdBatchArgs(wrapper, argv));
+  return argv;
+}
+
+test('#1517 Git fixtures see the same arguments through the Windows batch wrapper', () => {
+  const dir = 'C:\\QA files\\1.0.0';
+  for (const args of [
+    ['ls-remote', '--tags', '--refs', '--', url],
+    ['clone', '--depth', '1', '--branch', 'v1.0.0', '--', url, dir],
+    ['-C', dir, 'rev-parse', 'HEAD', 'refs/tags/v1.0.0^{commit}'],
+  ]) {
+    const batch = buildSafeCmdBatchArgs('C:\\QA files\\git.cmd', args);
+    assert.deepEqual(gitArgs(batch, { windowsVerbatimArguments: true }), args);
+    assert.deepEqual(gitArgs(args, {}), args);
+  }
+});
+
 test('#1517 recover from tags API failure using real Git and distinguish releases without skills', async (t) => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm git tags '));
   t.after(() => rmTemp(root));
@@ -28,13 +51,18 @@ test('#1517 recover from tags API failure using real Git and distinguish release
   for (const tag of ['v0.171.0', 'v0.180.0', 'v0.181.0-beta']) git('tag', tag);
   let sandbox;
   const calls = [];
-  const runCmd = (file, args, opts) => {
+  const runCmd = (file, rawArgs, opts) => {
+    const args = gitArgs(rawArgs, opts);
     sandbox = opts.env.HM_SANDBOX_ROOT;
     assert.equal(opts.env.GIT_TERMINAL_PROMPT, '0');
     assert.ok(['ls-remote', 'clone', '-C'].includes(args[0]));
     if (args[0] !== '-C') assert.ok(args.includes(url));
     calls.push(args[0]);
-    return runSubprocess(file, args.map((a) => a === url ? pathToFileURL(root).href : a), opts);
+    // Let Git redirect the remote without changing cmd.exe quoting or expanding URL escapes.
+    return runSubprocess(file, rawArgs, { ...opts, env: {
+      ...opts.env, GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_COUNT: '1',
+      GIT_CONFIG_KEY_0: 'url.' + pathToFileURL(root).href + '.insteadOf', GIT_CONFIG_VALUE_0: url,
+    } });
   };
   let report;
   const code = await main(['--category', 'skills', '--only', id, '--max-age-releases', '1'], {
@@ -53,7 +81,8 @@ test('#1517 partial tags, wrong skills and failed Git remain failures across pla
     const target = loadDiscoverCatalogForPlatform({ platform, isWsl }).find((i) => i.id === id);
     for (const fault of ['prior', 'current', 'wrong', 'exit', 'timeout']) {
       let sandbox;
-      const runCmd = async (file, args, opts) => {
+      const runCmd = async (file, rawArgs, opts) => {
+        const args = gitArgs(rawArgs, opts);
         sandbox = opts.env.HM_SANDBOX_ROOT;
         const ok = { code: 0, timedOut: false, stdout: '', stderr: 'private diagnostic' };
         if (args[0] === 'ls-remote') {
@@ -89,7 +118,7 @@ test('#1517 a cancelled or truncated lookup cannot start a checkout', async () =
     const pending = exerciseUpgrade(item, {
       fetchImpl: unavailable, signal: controller.signal,
       runCmd: (file, args, opts) => {
-        calls.push(args[0]);
+        calls.push(gitArgs(args, opts)[0]);
         started.resolve(opts.env.HM_SANDBOX_ROOT);
         return refs.promise;
       },

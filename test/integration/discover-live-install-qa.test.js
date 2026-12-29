@@ -52,6 +52,7 @@ import {
 } from '../../scripts/discover-live-install-qa.mjs';
 import { withoutV8Coverage } from '../../scripts/lib/v8-coverage-env.mjs';
 import { writeFakeBin } from '../helpers/fake-bin.js';
+import { resolveTrustedWindowsSystemExecutable } from '../../src/win-system-exe.js';
 import { enforceBashPipefail } from '../../src/updater/shell.js';
 
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -403,6 +404,7 @@ test('#1387 gopls needs runner Go for live installs on macOS, Windows, Linux and
     const catalog = loadDiscoverCatalogForPlatform({ platform, isWsl });
     const item = catalog.find((entry) => entry.id === 'lsp-gopls');
     assert.equal(item.qaCategory, 'lsps');
+    assert.deepEqual(item.versionArgs, ['version']);
     const mode = classifyExecutionMode(item, platform, { isWsl });
     assert.equal(mode.mode, 'live-install');
     assert.deepEqual(neededToolchainsForItem(item, mode), ['go']);
@@ -415,20 +417,31 @@ test('#1387 runner Go installs gopls in the sandbox and Discovery finds it offli
   const root = makeTempDir();
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const win = process.platform === 'win32';
+  if (win) {
+    // Harnesses need an executable. Avoid copying node.exe and resolving a script relative to cwd.
+    const csc = resolveTrustedWindowsSystemExecutable('Microsoft.NET\\Framework\\v4.0.30319\\csc.exe');
+    assert.ok(csc, 'Windows .NET Framework compiler missing');
+    fs.writeFileSync(path.join(root, 'fixture.cs'), `class Gopls {
+      static int Main(string[] args) {
+        if (args.Length != 1 || args[0] != "version") return 1;
+        System.Console.WriteLine("gopls v1.2.3");
+        return 0;
+      }
+    }`);
+    execFileSync(csc, ['/nologo', '/out:fixture.exe', 'fixture.cs'], { cwd: root, timeout: 30_000 });
+  }
   const go = win
     ? '@echo off\r\nif "%~1"=="version" (echo go version go1.26.0 & exit /b 0)\r\n' +
       'if not "%~1"=="install" exit /b 1\r\nif not "%~2"=="golang.org/x/tools/gopls@latest" exit /b 1\r\n' +
-      // Harnesses start LSPs without a shell. The copied node.exe runs "gopls version" in the sandbox work dir.
-      `>"%HM_SANDBOX_ROOT%\\work\\version" echo console.log('gopls v1.2.3')\r\n` +
-      `node -e "require('node:fs').copyFileSync(process.execPath, require('node:path').join(process.env.GOBIN, 'gopls.exe'))"\r\n`
+      'copy /y "%~dp0fixture.exe" "%GOBIN%\\gopls.exe" >nul\r\n'
     : '#!/bin/sh\nset -eu\nif [ "$1" = version ]; then echo go version go1.26.0; exit 0; fi\n' +
       '[ "$1" = install ] && [ "$2" = golang.org/x/tools/gopls@latest ] || exit 1\n' +
-      'printf "#!/bin/sh\\necho gopls v1.2.3\\n" > "$GOBIN/gopls"\nchmod 700 "$GOBIN/gopls"\n';
+      `printf '%s\\n' '#!/bin/sh' '[ "$*" = version ] || exit 1' 'echo gopls v1.2.3' > "$GOBIN/gopls"\nchmod 700 "$GOBIN/gopls"\n`;
   fs.writeFileSync(path.join(root, win ? 'go.cmd' : 'go'), go, { mode: 0o700 });
   const item = loadDiscoverCatalogForPlatform().find((entry) => entry.id === 'lsp-gopls');
   const result = await exerciseCatalogItem(item, {
     platform: process.platform, platformLabel: process.platform, timeoutMs: 30_000,
-    dryRun: false, rootParent: root, keep: false, hostEnv: { PATH: root }, secrets: [],
+    dryRun: false, rootParent: root, keep: false, hostEnv: { ...process.env, PATH: root }, secrets: [],
   });
   assert.equal(result.status, 'passed', result.failure?.detail);
   assert.equal(result.detectedVersion, '1.2.3');
