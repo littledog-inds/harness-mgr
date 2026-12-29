@@ -11,7 +11,7 @@ import { isConfinedToSandbox } from '../src/sandbox-probes.js';
 import { parseVersionString } from '../src/scanner.js';
 import { buildSafeCmdBatchArgs, resolveWindowsCmdExe, resolveWindowsPowerShellExe } from '../src/updater.js';
 import {
-  createItemSandbox, findHostExecutable, probePosixProcessSnapshot, removeSandbox,
+  createItemSandbox, findHostExecutable, MAX_CAPTURE_BYTES, probePosixProcessSnapshot, removeSandbox,
   runSubprocess, terminateAllLiveChildren,
 } from './discover-live-install-qa.mjs';
 import {
@@ -205,10 +205,8 @@ export async function exerciseUpgrade(item, opts = {}) {
   const spec = seedSource(item);
   if (spec.status !== 'supported') return { id, ...spec };
   if (opts.dryRun) return { id, status: 'dry-run', source: spec.source };
-  const pin = await resolveDownlevelVersion(item, opts);
-  if (pin.status !== 'resolved') return { id, ...pin };
-  const { source, name, prior, current, age } = pin;
-  const base = { id, source, prior, current, age };
+  const installCmd = spec.source === 'skill' ? 'npx' : spec.source === 'npm' ? 'npm' : 'uv';
+  const base = { id, source: spec.source };
   let coverage = 'failed-downlevel-install';
   let exitCode;
   let diagnostic;
@@ -217,27 +215,49 @@ export async function exerciseUpgrade(item, opts = {}) {
   /** @type {ReturnType<typeof createItemSandbox>} */
   let sb;
   let cleaned = true;
-  const lifecycle = async () => {
-    signal?.throwIfAborted();
+  const sandbox = () => {
+    if (sb) return sb;
     const modeInfo = classifyExecutionMode(item);
     // Use only the toolchain for this seed, never the catalog's native installer.
-    modeInfo.installCmd = source === 'skill' ? 'npx' : source === 'npm' ? 'npm' : 'uv';
+    modeInfo.installCmd = installCmd;
     sb = createItemSandbox({ item, modeInfo, hostEnv });
-    const { env, layout } = sb;
+    const { env } = sb;
     // Never forward authenticated proxy URLs to package lifecycle scripts.
     for (const key of ['HTTP_PROXY', 'HTTPS_PROXY']) {
       if (env[key]?.includes('@')) delete env[key];
     }
+    if (spec.source === 'skill') env.GIT_TERMINAL_PROMPT = '0';
+    return sb;
+  };
+  const invoke = (file, args, timeoutMs) => {
+    signal?.throwIfAborted();
+    const { env, layout } = sandbox();
+    const call = executableInvocation(file, args, env, process.platform);
+    return runCmd(call.command, call.args, {
+      env, cwd: layout.work, timeoutMs, windowsVerbatimArguments: call.windowsVerbatimArguments,
+    });
+  };
+  const lifecycle = async () => {
+    const pin = await resolveDownlevelVersion(item, { ...opts, listSkillTags: async (repo, timeoutMs) => {
+      const git = findHostExecutable('git', { hostEnv: sandbox().env });
+      if (!git) return null;
+      const args = ['ls-remote', '--tags', '--refs', '--', `https://github.com/${repo}.git`];
+      const result = await invoke(git, args, timeoutMs);
+      // runSubprocess caps stdout. Never choose versions from a partial listing.
+      if (result.timedOut || result.code !== 0 || result.stdout.length >= MAX_CAPTURE_BYTES) return null;
+      return result.stdout;
+    } });
+    if (pin.status !== 'resolved') return { id, ...pin };
+    const { source, name, prior, current, age } = pin;
+    Object.assign(base, { prior, current, age });
+    signal?.throwIfAborted();
+    const { env, layout } = sandbox();
     if (source === 'pypi') env.UV_TOOL_BIN_DIR = layout.localBin;
     const wiring = seedWiring(item, layout);
     const kind = item.qaCategory === 'harnesses' ? 'harness' : item.discoverKind;
     const canReinstall = kind === 'mcp' || kind === 'skill';
     const run = async (file, args, allowMissing = false) => {
-      signal?.throwIfAborted();
-      const call = executableInvocation(file, args, env, process.platform);
-      const result = await runCmd(call.command, call.args, {
-        env, cwd: layout.work, timeoutMs: DEFAULT_TIMEOUT_MS, windowsVerbatimArguments: call.windowsVerbatimArguments,
-      });
+      const result = await invoke(file, args, DEFAULT_TIMEOUT_MS);
       if (allowMissing && !result.timedOut && result.code === 1 && result.json?.ok === false &&
           result.json.code === 'NOT_INSTALLED') return result;
       if (result.timedOut || result.code !== 0) {
@@ -250,7 +270,7 @@ export async function exerciseUpgrade(item, opts = {}) {
     };
     const hm = (...args) => run(process.execPath, [HM, ...args, '--json']);
     stage = 'seed';
-    const pm = findHostExecutable(modeInfo.installCmd, { hostEnv: env });
+    const pm = findHostExecutable(installCmd, { hostEnv: env });
     if (!pm) return fail('missing-toolchain');
     const tags = new Map();
     const installTag = (version) => {
@@ -260,7 +280,6 @@ export async function exerciseUpgrade(item, opts = {}) {
     if (source === 'skill') {
       const git = findHostExecutable('git', { hostEnv: env });
       if (!git) return fail('missing-toolchain');
-      env.GIT_TERMINAL_PROMPT = '0';
       for (const [version, ref] of [[prior, pin.ref], [current, pin.currentRef]]) {
         const dir = path.join(layout.work, version);
         await run(git, ['clone', '--depth', '1', '--branch', ref, '--', `https://github.com/${name}.git`, dir]);

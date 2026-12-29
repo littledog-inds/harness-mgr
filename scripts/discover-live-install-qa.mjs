@@ -49,7 +49,7 @@ import {
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 const IS_WIN = process.platform === 'win32';
-const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
+export const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const LOOKUP_TIMEOUT_MS = 30_000;
 const STATUS_TIMEOUT_MS = 60_000;
 
