@@ -151,7 +151,7 @@ export function recordTuiActivity(entry, opts = {}) {
       // A failed install, update, repair, or backup also goes to the local error journal (#675).
       const message = entry.error || `${entry.summary || entry.action} failed`;
       const rec = recordError(
-        { message },
+        { message, code: Number.isInteger(entry.exitCode) ? `EXIT_${entry.exitCode}` : undefined },
         { kind: 'installer', source: 'tui', subcommand: String(entry.action), ...(opts.configDir ? { configDir: opts.configDir } : {}), ...(opts.config ? { config: opts.config } : {}) }
       );
       const text = String(message).trim().toLowerCase();
