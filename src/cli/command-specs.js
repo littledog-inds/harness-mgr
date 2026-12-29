@@ -381,7 +381,7 @@ export const COMMAND_SPECS = [
     name: 'update',
     aliases: [],
     group: 'Core',
-    summary: 'Update hm itself (no argument), one harness, utility, language server, npm MCP server, or app, or everything outdated',
+    summary: 'Update hm itself (no argument), one harness, utility, language server, npm or uv MCP server, or app, or everything outdated',
     usage: 'hm update [self|hm] [--check|--dry-run|-n|--apply] [--force|-f] [--yes|-y] [--json|--format <text|json>] | hm update <id>|<kind>:<id>|--all [--dry-run|-n|--check] [--json|--format <text|json>]',
     // safety.js narrows these per route: target updates accept --all, --dry-run, -n, --check, --json, and --format.
     allowedFlags: ['--all', '--dry-run', '-n', '--check', '--apply', '--force', '-f', '--yes', '-y', '--json', '--format'],
