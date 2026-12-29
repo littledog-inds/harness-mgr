@@ -1,9 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { prepareRemoteSessionDir } from '../helpers/windows-identity.js';
+import { spawnSync } from 'node:child_process';
 import os from 'node:os';
 import path from 'node:path';
+import { prepareRemoteSessionDir, retryWindowsIdentityTimeout } from '../helpers/windows-identity.js';
+import { runTrustedPowerShell } from '../../src/remote/win-security.js';
 import { stripAnsi } from '../../src/ansi.js';
 import { compareInventories } from '../../src/remote/compare.js';
 import { analyzeScreenGeometry } from '../../src/remote/geometry.js';
@@ -286,6 +288,60 @@ test('#669 TUI compare modal keypress navigation, filtering, diff drill-down, ex
   assert.ok(renders > 5);
 });
 
+async function loadLocalPickerTarget(actions, state, target, platform = process.platform) {
+  // Reading the descriptor checks ownership again after prepareRemoteSessionDir.
+  // The picker reports failures in modal state instead of rejecting its promise.
+  await retryWindowsIdentityTimeout(async () => {
+    await actions.loadCompareTarget(target);
+    if (state.compareModal?.error) throw new Error(state.compareModal.error);
+  }, platform);
+}
+
+test('#669 picker preserves ownership refusals, non-Windows errors and repeated timeouts', async () => {
+  const timeout = 'Windows identity check failed: spawnSync powershell.exe ETIMEDOUT';
+  for (const [platform, error, expected] of [
+    ['win32', 'Windows identity check failed: access denied', 1],
+    ['win32', 'Inventory timed out', 1],
+    ['linux', timeout, 1],
+    ['win32', timeout, 2],
+  ]) {
+    const state = createInitialTuiState();
+    let attempts = 0;
+    const actions = { loadCompareTarget() { attempts++; state.compareModal = { error }; } };
+    await assert.rejects(loadLocalPickerTarget(actions, state, {}, platform), { message: error });
+    assert.equal(attempts, expected);
+  }
+});
+
+test('#669 picker recovers once from a Windows identity timeout stored in modal state', async () => {
+  const state = createInitialTuiState();
+  let attempts = 0;
+  const actions = createCompareActions({
+    state,
+    runtime: { exited: false },
+    core: { render() {} },
+    services: {
+      callRemote() {
+        if (++attempts === 1) {
+          // Produce a real spawnSync timeout on every OS, through the trusted probe.
+          runTrustedPowerShell('', {
+            resolveSystemRoot: () => 'C:\\Windows',
+            spawnSync: () => spawnSync(process.execPath, ['-e', 'setTimeout(() => {}, 500)'], {
+              timeout: 30, encoding: 'utf8', windowsHide: true,
+            }),
+          });
+        }
+        return { host: { label: 'Remote' } };
+      },
+      collectLocalInventorySnapshot: () => ({ host: { label: 'Local' } }),
+    },
+  });
+  await loadLocalPickerTarget(actions, state, { kind: 'remote', resolvedTarget: {} }, 'win32');
+  assert.equal(attempts, 2);
+  assert.equal(state.compareModal.error, null);
+  assert.ok(state.compareModal.report);
+});
+
 test('#669 TUI picker loadCompareTarget resolves local session target carrying both pid and sessionFile', async (t) => {
   const sandbox = createSandbox({ scenario: 'offline' });
   t.after(() => sandbox.remove());
@@ -322,7 +378,7 @@ test('#669 TUI picker loadCompareTarget resolves local session target carrying b
   });
 
   // Matches the exact object produced by discoverCompareTargets (both pid and sessionFile present)
-  await actions.loadCompareTarget({
+  await loadLocalPickerTarget(actions, state, {
     kind: 'remote',
     pid: process.pid,
     sessionFile: ctl.remoteServer.sessionFile,
