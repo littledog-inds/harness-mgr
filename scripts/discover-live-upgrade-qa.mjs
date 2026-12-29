@@ -12,13 +12,13 @@ import { parseVersionString } from '../src/scanner.js';
 import { buildSafeCmdBatchArgs, resolveWindowsCmdExe, resolveWindowsPowerShellExe } from '../src/updater.js';
 import {
   createItemSandbox, findHostExecutable, probePosixProcessSnapshot, removeSandbox,
-  runSubprocess, terminateAllLiveChildren,
+  MAX_CAPTURE_BYTES, runSubprocess, terminateAllLiveChildren,
 } from './discover-live-install-qa.mjs';
 import {
   buildSandboxBinDirs, categoryToDiscoverCliArg, classifyExecutionMode, DEFAULT_TIMEOUT_MS, filterAndShardCatalog,
   loadDiscoverCatalogForPlatform, parseShardSpec,
 } from './lib/discover-live-core.mjs';
-import { downlevelSource, resolveDownlevelVersion } from './lib/discover-downlevel-versions.mjs';
+import { downlevelSource, resolveDownlevelVersion, resolveSkillRefs } from './lib/discover-downlevel-versions.mjs';
 import { checkUpdateOne, statusById } from './lib/downlevel-oracle.mjs';
 
 import {
@@ -205,10 +205,11 @@ export async function exerciseUpgrade(item, opts = {}) {
   const spec = seedSource(item);
   if (spec.status !== 'supported') return { id, ...spec };
   if (opts.dryRun) return { id, status: 'dry-run', source: spec.source };
-  const pin = await resolveDownlevelVersion(item, opts);
-  if (pin.status !== 'resolved') return { id, ...pin };
-  const { source, name, prior, current, age } = pin;
-  const base = { id, source, prior, current, age };
+  const initial = await resolveDownlevelVersion(item, opts);
+  const { source, name } = spec;
+  const useGit = source === 'skill' && initial.status === 'failed' && initial.reason === 'registry-http';
+  if (initial.status !== 'resolved' && !useGit) return { id, ...initial };
+  const base = { id, source };
   let coverage = 'failed-downlevel-install';
   let exitCode;
   let diagnostic;
@@ -243,7 +244,7 @@ export async function exerciseUpgrade(item, opts = {}) {
       if (result.timedOut || result.code !== 0) {
         exitCode = result.code;
         diagnostic = diagnosticCode(result);
-        if (result.timedOut) stage += '-timeout';
+        if (result.timedOut) stage = stage === 'registry-unavailable' ? 'registry-timeout' : stage + '-timeout';
         throw new Error('Command failed');
       }
       return result;
@@ -252,24 +253,43 @@ export async function exerciseUpgrade(item, opts = {}) {
     stage = 'seed';
     const pm = findHostExecutable(modeInfo.installCmd, { hostEnv: env });
     if (!pm) return fail('missing-toolchain');
+    const git = source === 'skill' ? findHostExecutable('git', { hostEnv: env }) : null;
+    if (source === 'skill' && !git) return fail('missing-toolchain');
+    if (git) env.GIT_TERMINAL_PROMPT = '0';
+    const remote = `https://github.com/${name}.git`;
+    /** @type {Awaited<ReturnType<typeof resolveDownlevelVersion>>} */
+    let pin = initial;
+    // Public Git refs remain available when the unauthenticated tags API is rate limited.
+    if (useGit) {
+      stage = 'registry-unavailable';
+      const refs = await run(git, ['ls-remote', '--tags', '--refs', '--', remote]);
+      signal?.throwIfAborted();
+      if (refs.stdout.length >= MAX_CAPTURE_BYTES) return fail('invalid-metadata');
+      pin = resolveSkillRefs(spec, refs.stdout, opts.maxAgeReleases);
+      stage = 'seed';
+    }
+    if (pin.status !== 'resolved') return { id, ...pin };
+    const { prior, current, age } = pin;
+    Object.assign(base, { prior, current, age });
     const tags = new Map();
     const installTag = (version) => {
       const selection = item.skillSelector ? ['--skill', item.skillSelector] : ['--all'];
       return run(pm, ['--yes', '--package=skills', 'skills', 'add', path.join(layout.work, version), ...selection, '-g', '-y']);
     };
     if (source === 'skill') {
-      const git = findHostExecutable('git', { hostEnv: env });
-      if (!git) return fail('missing-toolchain');
-      env.GIT_TERMINAL_PROMPT = '0';
       for (const [version, ref] of [[prior, pin.ref], [current, pin.currentRef]]) {
         const dir = path.join(layout.work, version);
-        await run(git, ['clone', '--depth', '1', '--branch', ref, '--', `https://github.com/${name}.git`, dir]);
+        await run(git, ['clone', '--depth', '1', '--branch', ref, '--', remote, dir]);
         const head = await run(git, ['-C', dir, 'rev-parse', 'HEAD', `refs/tags/${ref}^{commit}`]);
         const hashes = head.stdout.trim().split(/\s+/);
         if (hashes.length !== 2 || hashes[0] !== hashes[1]) return fail('wrong-skill-tag');
         tags.set(version, taggedSkills(dir, item.skillIds));
       }
-      if ([prior, current].some((v) => tags.get(v).size !== item.skillIds.length)) return fail('incomplete-skill-tag');
+      // Some repositories added skills on the default branch after both releases.
+      if (!tags.get(prior) && !tags.get(current)) {
+        return { ...base, status: 'unpinnable', reason: 'no-skill-manifests' };
+      }
+      if ([prior, current].some((v) => tags.get(v)?.size !== item.skillIds.length)) return fail('incomplete-skill-tag');
       if (isDeepStrictEqual(tags.get(prior), tags.get(current))) {
         return { ...base, status: 'unpinnable', reason: 'indistinguishable-skill-tags' };
       }
@@ -375,7 +395,7 @@ export async function exerciseUpgrade(item, opts = {}) {
   try {
     result = await lifecycle();
   } catch {
-    result = fail(stage);
+    result = fail(signal?.aborted ? 'cancelled' : stage);
   } finally {
     if (sb) cleaned = await removeSandbox(sb.root, { onError: () => {} });
   }

@@ -154,13 +154,16 @@ export function checkPackageShims(item, layout, pin, expected, activePath, previ
 // Snapshot the catalog skills at both tags before the installer can change either checkout.
 export function taggedSkills(root, ids) {
   const files = new Map();
+  let hasManifest = false;
   if (key(fs.realpathSync.native(root)) !== key(root)) throw new Error('Invalid tag directory');
   const walk = (dir, depth) => {
     if (depth > 10 || key(confined(root, dir)) !== key(dir)) throw new Error('Invalid skill tree');
     for (const ent of fs.readdirSync(dir, { withFileTypes: true })) {
       const file = path.join(dir, ent.name);
       if (ent.isDirectory() && ent.name !== '.git') walk(file, depth + 1);
-      if (!ent.isFile() || ent.name !== 'SKILL.md') continue;
+      if (ent.name !== 'SKILL.md') continue;
+      hasManifest = true;
+      if (!ent.isFile()) continue;
       const text = read(root, file).replaceAll('\r\n', '\n');
       const { name } = parseSkillFrontmatter(text);
       if (!ids.includes(name)) continue;
@@ -169,7 +172,7 @@ export function taggedSkills(root, ids) {
     }
   };
   walk(root, 0);
-  return files;
+  return hasManifest ? files : null;
 }
 
 export function checkSkills(item, layout, status, tagged) {
