@@ -141,12 +141,19 @@ test('#1513 a directory permission error affects only the unreadable uv tool', a
   const lib = path.join(layout.tools, pkg, win ? 'Lib' : 'lib');
   const site = path.join(lib, win ? '' : 'python3.13', 'site-packages');
   const readable = async () => assert.deepEqual((await scan()).map((row) => row.id), ['mcp-fetch']);
-  if (!win && process.getuid?.() !== 0) {
+  if (!win) {
+    // Privileged users and some WSL mounts can still list a mode-0100 directory.
+    const mode = fs.statSync(site).mode & 0o777;
     fs.chmodSync(site, 0o100);
     try {
-      await readable();
+      try {
+        fs.readdirSync(site);
+      } catch (err) {
+        if (!['EACCES', 'EPERM'].includes(err.code)) throw err;
+        await readable();
+      }
     } finally {
-      fs.chmodSync(site, 0o700);
+      fs.chmodSync(site, mode);
     }
   }
   const original = fs.readdirSync;
