@@ -194,13 +194,39 @@ test('#497/#984: dependency-review.yml calls dependency-review-reusable.yml with
   assert.doesNotMatch(yml, /secrets:\s*inherit/);
 });
 
-test('#983/#984: no workflow uses secrets: inherit and pr-ac-gate.yml grants checks/statuses read', () => {
+test('#983/#984: no workflow uses secrets: inherit', () => {
   for (const name of workflows) {
     assert.doesNotMatch(workflow(name), /^\s*secrets:\s*inherit\b/m, `${name} must never use secrets: inherit`);
   }
-  const acGate = workflow('pr-ac-gate.yml');
-  assert.match(acGate, /\n {6}checks: read\n/);
-  assert.match(acGate, /\n {6}statuses: read\n/);
+});
+
+test('#1510: triage, gate, checkoff and the supplemental evaluator use the same Jev-only revision', () => {
+  const pin = 'c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb';
+  const docs = read('docs', 'ci.md').split('\n');
+  for (const [name, jobs] of [
+    ['ai-triage', ['triage', 'sweep']],
+    ['pr-ac-gate', ['pr-ac-gate', 'pr-ac-gate-refresh']],
+    ['pr-ac-checkoff', ['pr-ac-checkoff']],
+  ]) {
+    const yml = workflow(`${name}.yml`);
+    assert.doesNotMatch(yml, /^ +models?:/m, name);
+    assert.doesNotMatch(yml, /GitHub Models/i, name);
+    const row = docs.find(line => line.includes(`](../.github/workflows/${name}.yml)`));
+    assert.ok(row?.includes(pin.slice(0, 7)), name);
+    assert.doesNotMatch(row, /GitHub Models/i);
+    for (const job of jobs) {
+      const block = yml.split(`\n  ${job}:\n`)[1]?.split(/\n  [\w-]+:/)[0];
+      assert.ok(block?.includes(`\n    uses: littledog-inds/.github/.github/workflows/${name}-reusable.yml@${pin} #`), job);
+      assert.ok(block.includes(`\n      helper_ref: '${pin}'\n`), job);
+      assert.match(block, /^      typesafe_api_key: \$\{\{ secrets\.TYPESAFE_API_KEY \}\}$/m, job);
+      assert.doesNotMatch(block, /^ +(checks|statuses):/m, job);
+    }
+  }
+
+  const reconcile = workflow('pr-ac-gate.yml').split('\n  reconcile-pending-ci:\n')[1].split(/\n  [\w-]+:/)[0];
+  const kit = stepsUsing(reconcile, 'actions/checkout').find(step => step.includes('path: .ac-gate-kit'));
+  assert.ok(kit?.includes('\n          repository: littledog-inds/.github\n'));
+  assert.ok(kit.includes(`\n          ref: '${pin}'\n`));
 });
 
 test('#497: actionlint ignores stay scoped to the two scopes it does not know', () => {

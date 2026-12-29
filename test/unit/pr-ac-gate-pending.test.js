@@ -126,12 +126,15 @@ test('#1179: pr-ac-gate.yml separates PR and CI-refresh concurrency queues, runs
   assert.doesNotMatch(prGateBlock, /^\s+needs:/m, 'pr-ac-gate must run immediately without blocking on prior jobs');
   assert.doesNotMatch(prGateBlock, /^\s+concurrency:/m, 'pr-ac-gate must not share the comment lock with refresh jobs');
   assert.match(prGateBlock, /if: github\.event_name == 'pull_request'/);
-  assert.match(
-    prGateBlock,
-    /uses: littledog-inds\/\.github\/\.github\/workflows\/pr-ac-gate-reusable\.yml@[0-9a-f]{40} # (?:v\d+\.\d+\.\d+|zizmor: ignore\[ref-version-mismatch\] \S)/m,
-  );
-  assert.match(prGateBlock, /enforce_lifecycle: true/);
-  assert.match(prGateBlock, /enforce_ac: false/);
+  for (const caller of [prGateBlock, refreshBlock]) {
+    assert.match(
+      caller,
+      /uses: littledog-inds\/\.github\/\.github\/workflows\/pr-ac-gate-reusable\.yml@[0-9a-f]{40} # (?:v\d+\.\d+\.\d+|zizmor: ignore\[ref-version-mismatch\] \S)/m,
+    );
+    assert.match(caller, /enforce_lifecycle: true/);
+    assert.match(caller, /enforce_ac: false/);
+    assert.doesNotMatch(caller, /^ +(checks|statuses):/m);
+  }
 
   // reconcile-pending-ci and pr-ac-gate-refresh serialize comment writes per PR via job-level concurrency.
   assert.match(reconcileBlock, /^ {4}needs: \[pr-ac-gate, pr-ac-gate-refresh\]$/m);
@@ -141,6 +144,8 @@ test('#1179: pr-ac-gate.yml separates PR and CI-refresh concurrency queues, runs
   assert.match(reconcileBlock, /cancel-in-progress: false/);
   assert.match(reconcileBlock, /^ {4}timeout-minutes: 2$/m);
   assert.match(reconcileBlock, /^ {6}actions: read$/m);
+  assert.match(reconcileBlock, /^ {6}checks: read$/m);
+  assert.match(reconcileBlock, /^ {6}statuses: read$/m);
   assert.match(reconcileBlock, /^ {10}ref: refs\/heads\/main$/m);
   assert.match(reconcileBlock, /^ {10}persist-credentials: false$/m);
   assert.match(reconcileBlock, /^ {12}scripts\/pr-ac-gate-pending\.mjs$/m);
@@ -163,10 +168,6 @@ test('#1179: pr-ac-gate.yml separates PR and CI-refresh concurrency queues, runs
   assert.match(refreshBlock, /needs\.wait-for-active-pr-gate\.outputs\.should_refresh != 'false'/);
   assert.match(refreshBlock, /group: pr-ac-gate-comment-\$\{\{ github\.repository \}\}-\$\{\{ github\.event\.workflow_run\.pull_requests\[0\]\.number \}\}/);
   assert.match(refreshBlock, /cancel-in-progress: false/);
-  assert.match(
-    refreshBlock,
-    /uses: littledog-inds\/\.github\/\.github\/workflows\/pr-ac-gate-reusable\.yml@[0-9a-f]{40} # (?:v\d+\.\d+\.\d+|zizmor: ignore\[ref-version-mismatch\] \S)/m,
-  );
 
   // docs/ci.md documents the CI completion refresh and pending-CI reconciliation.
   assert.match(docs, /pr-ac-gate\.yml.*workflow_run.*CI.*PENDING.*pr-ac-gate-pending\.mjs/s);

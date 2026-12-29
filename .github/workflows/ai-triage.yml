@@ -1,4 +1,4 @@
-name: AI Issue Triage (TypeSafe Jev with GitHub Models fallback)
+name: AI Issue Triage (TypeSafe Jev)
 
 on:
   issues:
@@ -38,7 +38,7 @@ jobs:
          (github.event.comment.author_association == 'OWNER' || github.event.comment.author_association == 'MEMBER' ||
           (github.event.comment.user.login == 'ariel-ookla-ride' && github.event.comment.user.id == 42082417)) &&
          (github.event.comment.body == '/triage' || startsWith(github.event.comment.body, '/triage ')))))
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb # zizmor: ignore[ref-version-mismatch] untagged commit without GitHub Models
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb # zizmor: ignore[ref-version-mismatch] untagged Jev-only fix in littledog-inds/.github#38
     with:
       issue_number: ${{ format('{0}', github.event.issue.number || inputs.issue_number) }}
       helper_ref: 'c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb'
@@ -55,7 +55,7 @@ jobs:
     if: >-
       github.event_name == 'schedule' ||
       (github.event_name == 'workflow_dispatch' && inputs.issue_number == '')
-    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb # zizmor: ignore[ref-version-mismatch] untagged commit without GitHub Models
+    uses: littledog-inds/.github/.github/workflows/ai-triage-reusable.yml@c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb # zizmor: ignore[ref-version-mismatch] untagged Jev-only fix in littledog-inds/.github#38
     with:
       helper_ref: 'c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb'
       jev_mode: 'primary'
