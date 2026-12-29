@@ -5,6 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import { loadCachedSubscribedFeedSnapshots } from '../../src/discover-subscriptions.js';
 
 import {
   BUILTIN_FEED_IDS,
@@ -104,6 +105,20 @@ function makeFakeResponse({ status = 200, headers = {}, bodyText = '', chunks = 
 // ---------------------------------------------------------------------------
 // 1. Feed JSON Schema & Validation
 // ---------------------------------------------------------------------------
+
+test('#1466: Discover loads every bundled feed item offline with an empty cache', (t) => {
+  const cacheDir = makeTempDir();
+  t.after(() => fs.rmSync(cacheDir, { recursive: true, force: true }));
+  const feeds = Object.fromEntries(BUILTIN_FEED_IDS.map(id => [id, true]));
+  const snapshots = loadCachedSubscribedFeedSnapshots({ discover: { feeds } }, { cacheDir, offline: true });
+  for (const id of BUILTIN_FEED_IDS) {
+    const file = path.join(REPO_ROOT, 'feeds', `${id}.json`);
+    const expected = validateFeedFile(file, { expectedFeedId: id });
+    assert.equal(expected.ok, true, expected.errors.join('; '));
+    assert.ok(expected.value.items.length > 0, `${id} is empty`);
+    assert.deepEqual(snapshots[id]?.feed.items.map(item => item.id), expected.value.items.map(item => item.id), id);
+  }
+});
 
 test('#712: feed-schema validates canonical payload, enforces keys, caps, timestamps, and prototype pollution guards', () => {
   assert.equal(FEED_SCHEMA_VERSION, 1);
@@ -797,7 +812,7 @@ test('#712: aggregateAllFeeds isolates failing feeds and fetchJsonBounded enforc
 // 6. CLI Validation, Symlink/Path Guards, Committed Snapshots & Workflow
 // ---------------------------------------------------------------------------
 
-test('#712: CLI --validate-feeds, --feeds-dir path safety, committed feeds/*.json, and refresh-registry.yml', () => {
+test('#712: CLI --validate-feeds, --feeds-dir path safety, and refresh-registry.yml', () => {
   const tmpDir = makeTempDir();
   try {
     const safeFeedsDir = resolveSafeFeedsDir(path.join(tmpDir, 'out-feeds'), { create: true });
@@ -848,13 +863,6 @@ test('#712: CLI --validate-feeds, --feeds-dir path safety, committed feeds/*.jso
     }
   } finally {
     fs.rmSync(tmpDir, { recursive: true, force: true });
-  }
-
-  // Validate committed repo feeds/*.json and manual-only workflow
-  for (const id of BUILTIN_FEED_IDS) {
-    const file = path.join(REPO_ROOT, 'feeds', `${id}.json`);
-    const res = validateFeedFile(file, { requireBuiltinFeedId: true, expectedFeedId: id });
-    assert.equal(res.ok, true, `${id}.json invalid: ${res.errors.join('; ')}`);
   }
 
   const workflow = fs.readFileSync(path.join(REPO_ROOT, '.github', 'workflows', 'refresh-registry.yml'), 'utf8');
