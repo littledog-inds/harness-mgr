@@ -229,20 +229,20 @@ export async function exerciseUpgrade(item, opts = {}) {
     if (spec.source === 'skill') env.GIT_TERMINAL_PROMPT = '0';
     return sb;
   };
-  const invoke = (file, args, timeoutMs) => {
+  const invoke = (file, args, timeoutMs, lookupSignal = undefined) => {
     signal?.throwIfAborted();
     const { env, layout } = sandbox();
     const call = executableInvocation(file, args, env, process.platform);
     return runCmd(call.command, call.args, {
-      env, cwd: layout.work, timeoutMs, windowsVerbatimArguments: call.windowsVerbatimArguments,
+      env, cwd: layout.work, timeoutMs, signal: lookupSignal, windowsVerbatimArguments: call.windowsVerbatimArguments,
     });
   };
   const lifecycle = async () => {
-    const pin = await resolveDownlevelVersion(item, { ...opts, listSkillTags: async (repo, timeoutMs) => {
+    const pin = await resolveDownlevelVersion(item, { ...opts, listSkillTags: async (repo, timeoutMs, lookupSignal) => {
       const git = findHostExecutable('git', { hostEnv: sandbox().env });
       if (!git) return null;
       const args = ['ls-remote', '--tags', '--refs', '--', `https://github.com/${repo}.git`];
-      const result = await invoke(git, args, timeoutMs);
+      const result = await invoke(git, args, timeoutMs, lookupSignal);
       // runSubprocess caps stdout. Never choose versions from a partial listing.
       if (result.timedOut || result.code !== 0 || result.stdout.length >= MAX_CAPTURE_BYTES) return null;
       return result.stdout;

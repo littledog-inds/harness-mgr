@@ -7,7 +7,7 @@ const oid = 'a'.repeat(40);
 const limited = () => new Response('private diagnostic', { status: 429 });
 
 test('transient tag HTTP errors use Git once and preserve stable ref spelling and release age', async () => {
-  const refs = ['v1.9.0', '1.10.0', 'v2.0.0', 'nightly', 'v3.0.0-rc.1', 'other/v4.0.0'];
+  const refs = ['v1.9.0', '1.10.0', 'v2.0.0', 'nightly', 'v3.0.0-rc.1', 'other/v4.0.0', 'release\u00a0notes'];
   for (const status of [403, 408, 429, 500, 502, 503, 504]) {
     const calls = [];
     const response = new Response('private diagnostic', { status });

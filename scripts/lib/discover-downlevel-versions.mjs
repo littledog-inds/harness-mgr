@@ -114,7 +114,7 @@ function gitTags(stdout) {
   if (!stdout.endsWith('\n')) return null;
   const tags = [];
   for (const line of stdout.split(/\r?\n/).slice(0, -1)) {
-    const match = /^(?:[0-9a-f]{40}|[0-9a-f]{64})\trefs\/tags\/(\S+)$/.exec(line);
+    const match = /^(?:[0-9a-f]{40}|[0-9a-f]{64})\trefs\/tags\/([^\x00-\x20\x7f]+)$/.exec(line);
     if (!match) return null;
     tags.push({ name: match[1] });
   }
@@ -126,7 +126,7 @@ function gitTags(stdout) {
  * version. Ignore higher versions on other channels. Never invent a missing patch number.
  * @param {any} item
  * @param {{maxAgeReleases?: number, fetchImpl?: typeof fetch, signal?: AbortSignal,
- * listSkillTags?: (repo: string, timeoutMs: number) => Promise<string | null>}} [opts]
+ * listSkillTags?: (repo: string, timeoutMs: number, signal: AbortSignal) => Promise<string | null>}} [opts]
  */
 export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchImpl = fetch, signal, listSkillTags } = {}) {
   if (!Number.isSafeInteger(maxAgeReleases) || maxAgeReleases < 1) throw new RangeError('Invalid release window');
@@ -162,7 +162,7 @@ export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchI
       if (source !== 'skill' || !transient || !listSkillTags) return failure('registry-http');
       const remaining = Math.floor(deadline - performance.now());
       if (remaining <= 0) return failure('registry-timeout');
-      const stdout = await listSkillTags(name, remaining);
+      const stdout = await listSkillTags(name, remaining, controller.signal);
       controller.signal.throwIfAborted();
       if (stdout === null) return failure('registry-http');
       data = gitTags(stdout);

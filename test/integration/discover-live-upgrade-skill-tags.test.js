@@ -107,3 +107,28 @@ test('a recovered tag pair enters the normal seed path and preserves a clone fai
   assert.equal(result.current, '1.1.0');
   assert.doesNotMatch(JSON.stringify(result), /private diagnostic/);
 });
+
+test('direct cancellation stops the pending lookup process before its timeout', async (t) => {
+  const controller = new AbortController();
+  const server = createServer(() => controller.abort());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const item = loadDiscoverCatalogForPlatform().find(i => i.id === 'skill-cloudflare');
+  let child;
+  const result = await exerciseUpgrade(item, {
+    signal: controller.signal,
+    fetchImpl: () => new Response(null, { status: 429 }),
+    runCmd: async (file, args, opts) => {
+      // The server cancels only after this child connects. Keep the request pending.
+      const url = 'http://127.0.0.1:' + server.address().port;
+      child = await runSubprocess(process.execPath, ['-e', 'fetch(process.argv[1])', url], {
+        ...opts, windowsVerbatimArguments: false, timeoutMs: 5000,
+      });
+      return child;
+    },
+  });
+  assert.equal(result.reason, 'cancelled');
+  assert.equal(child.timedOut, false);
+  assert.notEqual(child.code, 0);
+});
