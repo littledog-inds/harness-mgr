@@ -4,7 +4,9 @@ import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { pathToFileURL } from 'node:url';
 import { writeFileAtomic } from '../../src/fs-safe.js';
+import { buildSafeCmdBatchArgs } from '../../src/updater.js';
 import { runSubprocess } from '../../scripts/discover-live-install-qa.mjs';
 import { exerciseUpgrade, main } from '../../scripts/discover-live-upgrade-qa.mjs';
 import { loadDiscoverCatalogForPlatform } from '../../scripts/lib/discover-live-core.mjs';
@@ -18,22 +20,47 @@ const response = (status) => new Response(status === 200 ? JSON.stringify(tags) 
   status, headers: status === 403 ? { 'x-ratelimit-remaining': '0' } : {},
 });
 
+function gitArgs(args) {
+  if (args[0] !== '/d') return args;
+  // executableInvocation rejects embedded quotes. Only decode our quoted git.cmd format.
+  const [shim, ...tokens] = args[3].slice(2, -2).split('" "');
+  assert.match(shim, /\\git\.cmd$/i);
+  assert.deepEqual(args, buildSafeCmdBatchArgs(shim, tokens));
+  return tokens;
+}
+
+test('#1514 Git fixture sees the same arguments through the Windows sandbox wrapper', () => {
+  const shim = 'C:\\qa sandbox\\git.cmd';
+  const dir = 'C:\\qa sandbox\\1.0.0';
+  for (const args of [
+    ['ls-remote', '--tags', '--refs', '--', url],
+    ['clone', '--depth', '1', '--branch', tags[0].name, '--', url, dir],
+    ['-C', dir, 'rev-parse', 'HEAD', 'refs/tags/v1.0.0^{commit}'],
+  ]) {
+    assert.deepEqual(gitArgs(buildSafeCmdBatchArgs(shim, args)), args);
+  }
+});
+
 function fixture(t) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'hm skill tags '));
   t.after(() => rmTemp(dir));
+  const config = path.join(dir, 'fixture.gitconfig');
+  writeFileAtomic(config, '');
   const env = { PATH: process.env.PATH, SystemRoot: process.env.SystemRoot, HOME: dir,
-    USERPROFILE: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: os.devNull };
-  const git = (...args) => execFileSync('git', args, { cwd: dir, env, shell: false });
+    USERPROFILE: dir, GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config };
+  assert.ok(fs.statSync(env.GIT_CONFIG_GLOBAL).isFile());
+  const git = (...args) => execFileSync('git', args, { cwd: dir, env, shell: false, timeout: 30_000 });
   git('init', '-q');
   git('-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '--allow-empty', '-m', 'fixture');
   git('tag', tags[0].name);
   git('tag', tags[1].name);
   git('tag', 'release\u00a0notes');
-  return dir;
+  git('config', '--file', config, 'url.' + pathToFileURL(dir).href + '.insteadOf', url);
+  return { GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: config, GIT_ALLOW_PROTOCOL: 'file' };
 }
 
 test('#1514 real Git lists and checks both tags even when the skill API is unavailable', async (t) => {
-  const dir = fixture(t);
+  const gitEnv = fixture(t);
   for (const status of [200, 403, 429, 503]) {
     let report;
     let root;
@@ -41,12 +68,13 @@ test('#1514 real Git lists and checks both tags even when the skill API is unava
     const res = response(status);
     const code = await main(['--category', 'skills', '--only', id, '--max-age-releases', '1'], {
       fetchImpl: async () => res,
-      runCmd: async (file, args, opts) => {
+      runCmd: async (file, commandArgs, opts) => {
+        const args = gitArgs(commandArgs);
         root = opts.env.HM_SANDBOX_ROOT;
         calls.push(args[0]);
         assert.equal(opts.env.GIT_TERMINAL_PROMPT, '0');
         if (args[0] !== '-C') assert.ok(args.includes(url));
-        return runSubprocess(file, args.map((arg) => arg === url ? dir : arg), opts);
+        return runSubprocess(file, commandArgs, { ...opts, env: { ...opts.env, ...gitEnv } });
       },
       stdout: (text) => { report = JSON.parse(text); },
     });
@@ -70,7 +98,8 @@ test('#1514 no platform hides failed lookups, removed skills or unrelated skill 
       const calls = [];
       const result = await exerciseUpgrade(item, {
         fetchImpl: async () => response(status),
-        runCmd: async (_file, args) => {
+        runCmd: async (_file, commandArgs) => {
+          const args = gitArgs(commandArgs);
           calls.push(args[0]);
           if (args[0] === 'ls-remote') return { code: 1, timedOut: fault === 'timeout', stderr: 'private detail' };
           if (args[0] === 'clone') {
@@ -101,7 +130,7 @@ test('#1514 cancellation during the Git lookup stops before checkout and removes
   const result = exerciseUpgrade(item, {
     signal: controller.signal, fetchImpl: async () => response(429),
     runCmd: (_file, args, opts) => {
-      calls.push(args[0]);
+      calls.push(gitArgs(args)[0]);
       started.resolve(opts);
       return pending.promise;
     },
