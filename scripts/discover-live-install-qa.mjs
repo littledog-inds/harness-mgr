@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { buildSafeCmdBatchArgs, resolveWindowsCmdExe, resolveWindowsPowerShellExe } from '../src/updater.js';
 import { writeFileAtomic } from '../src/fs-safe.js';
 import { IS_WSL } from '../src/platform.js';
 import { isConfinedToSandbox } from '../src/sandbox-probes.js';
@@ -49,6 +50,21 @@ import {
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 const IS_WIN = process.platform === 'win32';
+/** @param {string} file @param {string[]} args @param {Record<string,string>} env @param {string} platform */
+export function executableInvocation(file, args, env, platform) {
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
+    const cmd = resolveWindowsCmdExe({ env });
+    if (!cmd || [file, ...args].some((a) => /[%!"\r\n]/.test(a))) throw new Error('Unsafe Windows batch path');
+    return { command: cmd, args: buildSafeCmdBatchArgs(file, args), windowsVerbatimArguments: true };
+  }
+  if (platform === 'win32' && /\.ps1$/i.test(file)) {
+    const ps = resolveWindowsPowerShellExe({ env });
+    if (!ps) throw new Error('No trusted PowerShell');
+    return { command: ps, args: ['-NoProfile', '-NonInteractive', '-File', file, ...args] };
+  }
+  return { command: file, args };
+}
+
 export const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const LOOKUP_TIMEOUT_MS = 30_000;
 const STATUS_TIMEOUT_MS = 60_000;

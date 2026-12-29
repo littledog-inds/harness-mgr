@@ -9,16 +9,16 @@ import { writeFileAtomic } from '../src/fs-safe.js';
 import { IS_WSL } from '../src/platform.js';
 import { isConfinedToSandbox } from '../src/sandbox-probes.js';
 import { parseVersionString } from '../src/scanner.js';
-import { buildSafeCmdBatchArgs, resolveWindowsCmdExe, resolveWindowsPowerShellExe } from '../src/updater.js';
 import {
   createItemSandbox, findHostExecutable, probePosixProcessSnapshot, removeSandbox,
-  MAX_CAPTURE_BYTES, runSubprocess, terminateAllLiveChildren,
+  executableInvocation, runSubprocess, terminateAllLiveChildren,
 } from './discover-live-install-qa.mjs';
 import {
   buildSandboxBinDirs, categoryToDiscoverCliArg, classifyExecutionMode, DEFAULT_TIMEOUT_MS, filterAndShardCatalog,
   loadDiscoverCatalogForPlatform, parseShardSpec,
 } from './lib/discover-live-core.mjs';
-import { downlevelSource, resolveDownlevelVersion, resolveSkillRefs } from './lib/discover-downlevel-versions.mjs';
+export { executableInvocation };
+import { downlevelSource, resolveDownlevelVersion } from './lib/discover-downlevel-versions.mjs';
 import { checkUpdateOne, statusById } from './lib/downlevel-oracle.mjs';
 
 import {
@@ -148,21 +148,6 @@ export function checkExtraObservation({ item, expected, current, status, discove
   return checkPreview(id, kind, expected, current, preview, action, entry);
 }
 
-/** @param {string} file @param {string[]} args @param {Record<string,string>} env @param {string} platform */
-export function executableInvocation(file, args, env, platform) {
-  if (platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
-    const cmd = resolveWindowsCmdExe({ env });
-    if (!cmd || [file, ...args].some((a) => /[%!"\r\n]/.test(a))) throw new Error('Unsafe Windows batch path');
-    return { command: cmd, args: buildSafeCmdBatchArgs(file, args), windowsVerbatimArguments: true };
-  }
-  if (platform === 'win32' && /\.ps1$/i.test(file)) {
-    const ps = resolveWindowsPowerShellExe({ env });
-    if (!ps) throw new Error('No trusted PowerShell');
-    return { command: ps, args: ['-NoProfile', '-NonInteractive', '-File', file, ...args] };
-  }
-  return { command: file, args };
-}
-
 /**
  * Check each alias and shim, even if hm inferred the version from a package manifest.
  * Accept Windows companion launchers in one directory only when they all agree.
@@ -205,14 +190,10 @@ export async function exerciseUpgrade(item, opts = {}) {
   const spec = seedSource(item);
   if (spec.status !== 'supported') return { id, ...spec };
   if (opts.dryRun) return { id, status: 'dry-run', source: spec.source };
-  const initial = await resolveDownlevelVersion(item, opts);
-  const { source, name } = spec;
-  const useGit = source === 'skill' && initial.status === 'failed' && initial.reason === 'registry-http';
-  if (initial.status !== 'resolved' && !useGit) return { id, ...initial };
-  const reportBase = (pin) => pin.status === 'resolved'
-    ? { id, source, prior: pin.prior, current: pin.current, age: pin.age }
-    : { id, source };
-  let base = reportBase(initial);
+  const pin = await resolveDownlevelVersion(item, opts);
+  if (pin.status !== 'resolved') return { id, ...pin };
+  const { source, name, prior, current, age } = pin;
+  const base = { id, source, prior, current, age };
   let coverage = 'failed-downlevel-install';
   let exitCode;
   let diagnostic;
@@ -247,7 +228,7 @@ export async function exerciseUpgrade(item, opts = {}) {
       if (result.timedOut || result.code !== 0) {
         exitCode = result.code;
         diagnostic = diagnosticCode(result);
-        if (result.timedOut) stage = stage === 'registry-unavailable' ? 'registry-timeout' : stage + '-timeout';
+        if (result.timedOut) stage += '-timeout';
         throw new Error('Command failed');
       }
       return result;
@@ -260,20 +241,6 @@ export async function exerciseUpgrade(item, opts = {}) {
     if (source === 'skill' && !git) return fail('missing-toolchain');
     if (git) env.GIT_TERMINAL_PROMPT = '0';
     const remote = `https://github.com/${name}.git`;
-    /** @type {Awaited<ReturnType<typeof resolveDownlevelVersion>>} */
-    let pin = initial;
-    // Public Git refs remain available when the unauthenticated tags API is rate limited.
-    if (useGit) {
-      stage = 'registry-unavailable';
-      const refs = await run(git, ['ls-remote', '--tags', '--refs', '--', remote]);
-      signal?.throwIfAborted();
-      if (refs.stdout.length >= MAX_CAPTURE_BYTES) return fail('invalid-metadata');
-      pin = resolveSkillRefs(spec, refs.stdout, opts.maxAgeReleases);
-      base = reportBase(pin);
-      stage = 'seed';
-    }
-    if (pin.status !== 'resolved') return { id, ...pin };
-    const { prior, current } = pin;
     const tags = new Map();
     const installTag = (version) => {
       const selection = item.skillSelector ? ['--skill', item.skillSelector] : ['--all'];

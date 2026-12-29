@@ -1,6 +1,10 @@
 // Published stable releases only. Never turn a failed registry request into a coverage skip.
 import { compareSemver } from '../../src/versions.js';
-import { normalizeCmdBase } from './discover-live-core.mjs';
+import {
+  createItemSandbox, executableInvocation, findHostExecutable, MAX_CAPTURE_BYTES, removeSandbox, runSubprocess,
+} from '../discover-live-install-qa.mjs';
+import { diagnosticCode } from './discover-upgrade-report.mjs';
+import { classifyExecutionMode, normalizeCmdBase } from './discover-live-core.mjs';
 
 const NAME = /^[a-z0-9][a-z0-9._-]{0,213}$/i;
 const REPO = /^[a-z0-9][a-z0-9-]{0,38}\/[a-z0-9_][a-z0-9_.-]{0,99}$/i;
@@ -106,13 +110,54 @@ function published(source, data) {
   return { current, versions, sorted };
 }
 
+/** @typedef {{runCmd?: typeof runSubprocess, hostEnv?: Record<string,string|undefined>}} GitOptions */
+
+// Public Git refs are independent of the API quota. Only a complete listing proves a repo has no tags.
+/** @param {any} item @param {string} name @param {GitOptions} opts @param {number} deadline */
+async function gitSkillTags(item, name, { runCmd = runSubprocess, hostEnv }, deadline) {
+  const git = findHostExecutable('git', { hostEnv });
+  if (!git) return { reason: 'missing-toolchain' };
+  const { root, env, layout } = createItemSandbox({ item, modeInfo: classifyExecutionMode(item), hostEnv });
+  let result;
+  let cleaned;
+  try {
+    env.GIT_TERMINAL_PROMPT = '0';
+    env.GIT_CONFIG_NOSYSTEM = '1';
+    env.GIT_CEILING_DIRECTORIES = root;
+    for (const key of ['HTTP_PROXY', 'HTTPS_PROXY']) {
+      if (env[key]?.includes('@')) delete env[key];
+    }
+    const timeoutMs = deadline - Date.now();
+    if (timeoutMs > 0) {
+      env.GIT_CONFIG_COUNT = '1';
+      env.GIT_CONFIG_KEY_0 = 'http.followRedirects';
+      env.GIT_CONFIG_VALUE_0 = 'false';
+      const args = ['ls-remote', '--tags', '--refs', '--', `https://github.com/${name}.git`];
+      const call = executableInvocation(git, args, env, process.platform);
+      result = await runCmd(call.command, call.args, {
+        env, cwd: layout.work, timeoutMs, windowsVerbatimArguments: call.windowsVerbatimArguments,
+      });
+    }
+  } finally {
+    cleaned = await removeSandbox(root, { onError: () => {} });
+  }
+  if (!cleaned) return { reason: 'cleanup' };
+  if (!result || result.timedOut) return { reason: 'registry-timeout' };
+  if (result.code !== 0) {
+    return { reason: 'registry-unavailable', exitCode: result.code, diagnostic: diagnosticCode(result) };
+  }
+  if (result.stdout.length >= MAX_CAPTURE_BYTES) return { reason: 'invalid-metadata' };
+  return { stdout: result.stdout };
+}
+
 /**
  * Use the oldest stable release within the requested window below the registry's current
  * version. Ignore higher versions on other channels. Never invent a missing patch number.
  * @param {any} item
- * @param {{maxAgeReleases?: number, fetchImpl?: typeof fetch, signal?: AbortSignal}} [opts]
+ * @param {GitOptions & {maxAgeReleases?: number, fetchImpl?: typeof fetch, signal?: AbortSignal}} [opts]
  */
-export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchImpl = fetch, signal } = {}) {
+export async function resolveDownlevelVersion(item, opts = {}) {
+  const { maxAgeReleases = 1, fetchImpl = fetch, signal } = opts;
   if (!Number.isSafeInteger(maxAgeReleases) || maxAgeReleases < 1) throw new RangeError('Invalid release window');
   const spec = downlevelSource(item);
   if (spec.status !== 'supported') return spec;
@@ -120,7 +165,9 @@ export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchI
   const failure = (reason) => ({ status: /** @type {const} */ ('failed'), source, reason });
   const controller = new AbortController();
   const cancel = () => controller.abort();
-  const timer = setTimeout(cancel, 30_000);
+  const timeoutMs = 30_000;
+  const deadline = Date.now() + timeoutMs;
+  const timer = setTimeout(cancel, timeoutMs);
   signal?.addEventListener('abort', cancel, { once: true });
   try {
     signal?.throwIfAborted();
@@ -134,7 +181,19 @@ export async function resolveDownlevelVersion(item, { maxAgeReleases = 1, fetchI
     });
     if (!res.ok) {
       await res.body?.cancel();
-      return failure('registry-http');
+      controller.signal.throwIfAborted();
+      const limited = res.status === 429 || (res.status === 403 &&
+        (res.headers?.get('x-ratelimit-remaining') === '0' || res.headers?.has('retry-after')));
+      if (source !== 'skill' || !(limited || (res.status >= 500 && res.status <= 599))) {
+        return { ...failure('registry-http'), httpStatus: res.status };
+      }
+      const refs = await gitSkillTags(item, name, opts, deadline);
+      controller.signal.throwIfAborted();
+      if ('reason' in refs) return { ...failure(refs.reason), ...refs, httpStatus: res.status };
+      // Only a successful, untruncated command can establish that the repository has no tags.
+      if (refs.stdout === '') return selectRelease(spec, [], maxAgeReleases);
+      const pin = resolveSkillRefs(spec, refs.stdout, maxAgeReleases);
+      return pin.status === 'failed' ? { ...pin, httpStatus: res.status } : pin;
     }
     return selectRelease(spec, await res.json(), maxAgeReleases);
   } catch {

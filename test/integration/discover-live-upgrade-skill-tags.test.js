@@ -9,8 +9,8 @@ import { buildSafeCmdBatchArgs } from '../../src/updater.js';
 import { writeFileAtomic } from '../../src/fs-safe.js';
 import { MAX_CAPTURE_BYTES, runSubprocess } from '../../scripts/discover-live-install-qa.mjs';
 import { exerciseUpgrade, main } from '../../scripts/discover-live-upgrade-qa.mjs';
-import { loadDiscoverCatalogForPlatform } from '../../scripts/lib/discover-live-core.mjs';
-import { upgradeFailures } from '../../scripts/lib/discover-upgrade-report.mjs';
+import { buildSandboxEnv, buildSandboxLayout, loadDiscoverCatalogForPlatform } from '../../scripts/lib/discover-live-core.mjs';
+import { upgradeFailures, upgradeReport } from '../../scripts/lib/discover-upgrade-report.mjs';
 import { rmTemp } from '../helpers/rm-temp.js';
 
 const id = 'skill-playwright-cli';
@@ -152,4 +152,63 @@ test('#1517 an early stop after API resolution keeps the version range in the fa
   assert.equal(result.status, 'failed');
   assert.equal(result.reason, 'cancelled');
   assert.deepEqual([result.prior, result.current, result.age], ['1.0.0', '2.0.0', 1]);
+});
+
+const remotionId = 'skill-remotion';
+const args = ['--category', 'skills', '--only', remotionId, '--max-age-releases', '1'];
+const fetchImpl = async () => new Response('private', { status: 403, headers: { 'x-ratelimit-remaining': '0' } });
+
+test('#1516 the CLI checks a real untagged Git repository when GitHub throttles Remotion', async (t) => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'hm skill tags '));
+  t.after(() => rmTemp(root));
+  const repo = path.join(root, 'empty.git');
+  execFileSync('git', ['init', '--quiet', '--bare', repo], { cwd: root, shell: false,
+    env: { ...buildSandboxEnv(buildSandboxLayout(root)), PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: '1' } });
+  let report;
+  const calls = [];
+  const code = await main(args, {
+    fetchImpl, stdout: (text) => { report = JSON.parse(text); },
+    hostEnv: { ...process.env, GH_TOKEN: 'private', HTTPS_PROXY: 'https://private@example.invalid' },
+    runCmd: async (file, rawArgs, opts) => {
+      const argv = gitArgs(rawArgs, opts);
+      calls.push({ file, argv, opts });
+      if (!argv.includes('ls-remote')) throw new Error('unexpected installer');
+      return runSubprocess(file, rawArgs, { ...opts, env: {
+        ...opts.env, GIT_ALLOW_PROTOCOL: 'file', GIT_CONFIG_COUNT: '2',
+        GIT_CONFIG_KEY_1: 'url.' + pathToFileURL(repo).href + '.insteadOf', GIT_CONFIG_VALUE_1: argv.at(-1),
+      } });
+    },
+  });
+  assert.equal(code, 0);
+  assert.equal(calls.length, 1);
+  const { argv, opts } = calls[0];
+  assert.equal(argv.at(-1), 'https://github.com/remotion-dev/skills.git');
+  assert.ok(argv.includes('--tags') && argv.includes('--refs'));
+  assert.equal(opts.env.GIT_TERMINAL_PROMPT, '0');
+  assert.equal(opts.env.GH_TOKEN, undefined);
+  assert.equal(opts.env.HTTPS_PROXY, undefined);
+  assert.ok(opts.timeoutMs > 0 && opts.timeoutMs <= 30_000);
+  assert.ok(!fs.existsSync(opts.cwd));
+  assert.equal(report.results[0].reason, 'no-stable-current');
+  assert.equal(report.results[0].coverage, 'unpinnable');
+  assert.deepEqual(upgradeFailures([report]), []);
+});
+
+test('#1516 Remotion across platform catalogs keeps failed lookups visible without leaking output', async () => {
+  for (const [platform, isWsl] of [['linux', false], ['linux', true], ['darwin', false], ['win32', false]]) {
+    const item = loadDiscoverCatalogForPlatform({ platform, isWsl }).find((i) => i.id === remotionId);
+    const row = await exerciseUpgrade(item, { fetchImpl, runCmd: async () => ({
+      code: 128, stderr: 'private', stdout: '', timedOut: false,
+    }) });
+    assert.equal(row.status, 'failed');
+    assert.equal(row.reason, 'registry-unavailable');
+    assert.equal(row.exitCode, 128);
+    assert.equal(row.httpStatus, 403);
+    assert.doesNotMatch(JSON.stringify(row), /private/);
+    const detail = (httpStatus) => upgradeFailures([upgradeReport({
+      platform, isWsl, dryRun: false, maxAgeReleases: 1, results: [{ ...row, httpStatus }],
+    })])[0].detail;
+    assert.match(detail(row.httpStatus), /registry-unavailable http=403 exit=128$/);
+    for (const invalid of ['403 private', 200, 600, 403.5]) assert.match(detail(invalid), /registry-unavailable exit=128$/);
+  }
 });
