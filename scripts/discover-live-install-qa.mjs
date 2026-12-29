@@ -20,6 +20,7 @@ import { IS_WSL } from '../src/platform.js';
 import { isConfinedToSandbox } from '../src/sandbox-probes.js';
 import {
   DEFAULT_TIMEOUT_MS,
+  MAX_CAPTURE_BYTES,
   MAX_TIMEOUT_MS,
   MIN_TIMEOUT_MS,
   VALID_CATEGORY_FILTERS,
@@ -65,7 +66,7 @@ export function executableInvocation(file, args, env, platform) {
   return { command: file, args };
 }
 
-export const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
+export { MAX_CAPTURE_BYTES };
 const LOOKUP_TIMEOUT_MS = 30_000;
 const STATUS_TIMEOUT_MS = 60_000;
 

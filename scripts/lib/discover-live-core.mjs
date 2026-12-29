@@ -23,6 +23,7 @@ export const DISCOVER_CATEGORIES = Object.freeze([
 
 export const VALID_CATEGORY_FILTERS = Object.freeze(['all', ...DISCOVER_CATEGORIES]);
 
+export const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 export const DEFAULT_TIMEOUT_MS = 180_000;
 export const MIN_TIMEOUT_MS = 1_000;
 export const MAX_TIMEOUT_MS = 900_000;
