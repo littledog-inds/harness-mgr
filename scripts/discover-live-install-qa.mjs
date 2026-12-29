@@ -380,6 +380,16 @@ async function ensurePosixTreeTerminated(tree, graceMs) {
   }
 }
 
+/** @param {ReturnType<typeof spawn>} child */
+function killWindowsChild(child) {
+  if (child.exitCode !== null || child.signalCode !== null || child.killed) return;
+  try {
+    child.kill();
+  } catch {
+    // The target can exit between taskkill and the direct fallback.
+  }
+}
+
 /**
  * Terminate a child process and its descendants cleanly on timeout or interrupt.
  * On POSIX, `SIGTERM` is sent first when `graceful` is true so `hm`'s signal handler can cancel
@@ -400,12 +410,9 @@ function killProcessTree(child, { graceful = false, tracked = null } = {}) {
       shell: false,
       windowsHide: true,
       stdio: 'ignore',
-    }).on('error', () => {
-      try {
-        child.kill();
-      } catch {
-        // Ignore if child already exited.
-      }
+      timeout: TERM_GRACE_MS,
+    }).once('error', () => killWindowsChild(child)).once('exit', (code) => {
+      if (code !== 0) killWindowsChild(child);
     });
     return;
   }
@@ -538,6 +545,8 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
       if (timer) clearTimeout(timer);
       if (IS_WIN) {
         killProcessTree(child, { graceful: false });
+        // Keep a direct fallback until the child exits, even if taskkill reports success.
+        graceTimer = setTimeout(() => killWindowsChild(child), termGraceMs);
         return;
       }
       // Snapshot descendant PIDs/PGIDs before SIGTERM so reparented detached installers stay tracked.

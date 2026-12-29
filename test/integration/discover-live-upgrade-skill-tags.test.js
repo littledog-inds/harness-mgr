@@ -244,3 +244,33 @@ test('#1516 cancellation stops a pending Git probe before sandbox cleanup', asyn
   assert.notEqual(result.code, 0);
   assert.ok(!fs.existsSync(work));
 });
+
+test('#1516 Windows cancellation stops the child even if taskkill fails or leaves it alive', () => {
+  // Isolate the platform override in its own process. Replace only taskkill, never the target.
+  const script = `
+    import cp from 'node:child_process';
+    import { syncBuiltinESMExports } from 'node:module';
+    const moduleUrl = process.argv[1];
+    await import(moduleUrl);
+    Object.defineProperty(process, 'platform', { value: 'win32' });
+    const { runSubprocess } = await import(moduleUrl + '?win');
+    const spawn = cp.spawn;
+    let attempts = 0;
+    cp.spawn = (cmd, args, opts) => cmd.endsWith('taskkill.exe')
+      ? spawn(process.execPath, ['-e', 'process.exit(' + attempts++ + ')'], opts)
+      : spawn(cmd, args, opts);
+    syncBuiltinESMExports();
+    for (const code of [0, 1]) {
+      const controller = new AbortController();
+      const pending = runSubprocess(process.execPath, ['-e', 'setTimeout(() => process.exit(0), 2000)'], {
+        env: process.env, cwd: process.cwd(), signal: controller.signal, timeoutMs: 1000, termGraceMs: 500,
+      });
+      controller.abort();
+      const result = await pending;
+      console.log(attempts === code + 1 && !result.timedOut && result.code !== 0);
+    }`;
+  const url = new URL('../../scripts/discover-live-install-qa.mjs', import.meta.url);
+  const result = execFileSync(process.execPath, ['--input-type=module', '-e', script, url.href],
+    { shell: false, timeout: 15_000, encoding: 'utf8' });
+  assert.deepEqual(result.trim().split(/\r?\n/), ['true', 'true']);
+});
