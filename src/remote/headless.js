@@ -283,6 +283,22 @@ export async function spawnHeadlessRemoteProcess(opts = {}) {
         throw new Error(`Failed to spawn headless hm remote session: ${spawnErr.message}`);
       }
       if (exited) {
+        // Exit can precede the Windows owner-check diagnostic (#1488). A descendant
+        // can inherit stderr, so bound the drain and never extend the startup budget.
+        const pipe = child.stderr;
+        if (pipe && !pipe.closed && !pipe.readableEnded) {
+          await new Promise((resolve) => {
+            const finish = () => {
+              clearTimeout(timer);
+              pipe.off('close', finish);
+              resolve(undefined);
+            };
+            const timer = setTimeout(finish, Math.min(1000, deadline - Date.now()));
+            pipe.once('close', finish);
+          });
+          pipe.destroy();
+        }
+        if (signal?.aborted) throw makeAbortError();
         throw new Error(
           `Headless hm remote session exited prematurely (code ${exitCode ?? '?'}): ${stderrTail.trim() || 'no output'}`
         );

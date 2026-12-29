@@ -4,16 +4,16 @@
 import test, { after } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { prepareRemoteSessionDir } from '../helpers/windows-identity.js';
 import os from 'node:os';
 import path from 'node:path';
 import http from 'node:http';
 import net from 'node:net';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { spawn, spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
 import { withoutV8Coverage, disableV8CoverageForChildren } from '../../scripts/lib/v8-coverage-env.mjs';
+import { prepareRemoteSessionDir, retryWindowsIdentityTimeout } from '../helpers/windows-identity.js';
 import { rmTemp } from '../helpers/rm-temp.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -69,6 +69,7 @@ const [serverMod, clientMod, headlessMod, ansiMod, skillsMod, ecoTuiMod, bugRepo
   ]);
 
 const { realignRedactedRows, scrubPlainScreenFrame, startRemoteControlServer } = serverMod;
+const { getSessionDescriptorPath, readSessionDescriptor } = await import('../../src/remote/protocol.js');
 const { callRemote } = clientMod;
 const { probeHttpListener, spawnHeadlessRemoteProcess, resolveHeadlessReadyTimeoutMs } = headlessMod;
 // #1241: Windows can spend up to 45s on the PowerShell ownership check before the probe.
@@ -659,51 +660,118 @@ const pidAlive = (pid) => {
   }
 };
 
+function startHeadlessHttp(opts = {}, platform = process.platform, start = spawnHeadlessRemoteProcess) {
+  // Run 50921882499: the child exited on a PowerShell owner timeout before the first probe.
+  // Each new process must pass its own identity check. Keep RPCs and shutdown outside the retry.
+  return retryWindowsIdentityTimeout(
+    () => start({ http: true, skipInitialRefresh: true, timeoutMs: HEADLESS_READY_MS, ...opts }),
+    platform
+  );
+}
+
+test('#1488 retry a Windows identity timeout once without masking an abort or access denial', async () => {
+  const timeout = new Error(
+    'Headless hm remote session exited prematurely (code 1): Error: Windows identity check failed: ' +
+    'spawnSync powershell.exe ETIMEDOUT\r\nCode: REMOTE_ERROR'
+  );
+  const denied = new Error('Windows identity check failed: access denied');
+  const aborted = new DOMException('Operation cancelled', 'AbortError');
+  for (const [platform, first, expected, count] of [
+    ['win32', timeout, aborted, 2],
+    ['win32', denied, denied, 1],
+    ['darwin', timeout, timeout, 1],
+    ['linux', timeout, timeout, 1], // includes WSL
+  ]) {
+    let attempts = 0;
+    const start = async () => {
+      attempts++;
+      throw attempts === 1 ? first : aborted;
+    };
+    await assert.rejects(startHeadlessHttp({}, platform, start), (err) => err === expected);
+    assert.equal(attempts, count);
+  }
+});
+
+test('#1488 detached child stderr triggers one Windows setup retry and preserves a second timeout', async () => {
+  const entry = path.join(ISOLATED_ROOT, 'owner-timeout.cjs');
+  fs.writeFileSync(entry, [
+    "console.error('Error: Windows identity check failed: spawnSync powershell.exe ETIMEDOUT');",
+    'process.exitCode = 1;',
+  ].join('\n'), { flag: 'wx', mode: 0o600 });
+  const children = [];
+  await assert.rejects(
+    startHeadlessHttp({ entry, onChild: (child) => children.push(child) }, 'win32'),
+    /exited prematurely \(code 1\): Error: Windows identity check failed: .*ETIMEDOUT/
+  );
+  assert.deepEqual(children.map((child) => child.exitCode), [1, 1]);
+});
+
+test('#1488 headless startup drains late stderr after exit but bounds an inherited open pipe', async (t) => {
+  const entry = path.join(ISOLATED_ROOT, 'exit-before-stderr.cjs');
+  fs.writeFileSync(entry, 'process.exitCode = 1;', { flag: 'wx', mode: 0o600 });
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+  for (const close of [true, false]) {
+    const pipe = new PassThrough();
+    let child;
+    const session = spawnHeadlessRemoteProcess({
+      entry,
+      onChild(proc) {
+        child = proc;
+        // Hold back the last chunk independently of the real OS exit event.
+        proc.stderr.resume();
+        proc.stderr = pipe;
+      },
+    });
+    const result = assert.rejects(session, /exited prematurely \(code 1\): late diagnostic/);
+    await once(child, 'exit');
+    t.mock.timers.tick(40);
+    await Promise.resolve();
+    pipe.write('late diagnostic');
+    if (close) pipe.end();
+    await new Promise((resolve) => setImmediate(resolve));
+    t.mock.timers.tick(close ? 40 : 1100);
+    await result;
+    assert.ok(pipe.destroyed);
+  }
+});
+
 test('#366 spawnHeadlessRemoteProcess: an abort during the readiness probe rejects and stops the child', async () => {
   const ac = new AbortController();
-  let probed = null;
-  let pid = null;
+  const probing = Promise.withResolvers();
+  const ready = Promise.withResolvers();
+  let child;
   // #431: this child is aborted during startup and then force-killed; it must not write V8 coverage JSON
   const restoreV8Coverage = disableV8CoverageForChildren();
   try {
-    await assert.rejects(
-      spawnHeadlessRemoteProcess({
-        http: true,
-        skipInitialRefresh: true,
-        timeoutMs: HEADLESS_READY_MS,
-        signal: ac.signal,
-        // The listener is ready (probe says true), but the caller aborts while the probe is in flight.
-        probeListener: async (host, port) => {
-          probed = { host, port };
-          const remoteDir = path.join(ISOLATED_CACHE, 'remote');
-          const file = fs.readdirSync(remoteDir).find((f) => {
-            const m = /^session-(\d+)\.json$/.exec(f);
-            return m && JSON.parse(fs.readFileSync(path.join(remoteDir, f), 'utf8')).httpPort === port;
-          });
-          pid = Number(/\d+/.exec(file)[0]);
-          ac.abort();
-          return true;
-        },
-      }),
-      (err) => err.name === 'AbortError' && err.code === 'ABORT_ERR' && err.exitCode === 130
-    );
+    const session = startHeadlessHttp({
+      signal: ac.signal,
+      onChild: (proc) => { child = proc; },
+      probeListener: (host, port) => {
+        probing.resolve({ host, port });
+        return ready.promise;
+      },
+    });
+    // Surface startup errors instead of waiting forever for a probe that never ran.
+    const probed = await Promise.race([probing.promise, session]);
     assert.equal(probed.host, '127.0.0.1');
     assert.ok(Number.isInteger(probed.port) && probed.port > 0);
-    assert.ok(Number.isInteger(pid) && pid > 0, 'precondition: the probe saw the live child descriptor');
-    for (let i = 0; i < 100 && pidAlive(pid); i += 1) await sleep(50);
-    assert.equal(pidAlive(pid), false, 'the aborted child must be stopped, not returned as live');
+    assert.ok(pidAlive(child.pid), 'the child must be alive while the probe is pending');
+    const file = getSessionDescriptorPath(path.join(ISOLATED_CACHE, 'remote'), child.pid);
+    assert.equal(readSessionDescriptor(file)?.httpPort, probed.port);
+    const stopped = once(child, 'exit', { signal: AbortSignal.timeout(5000) });
+    ac.abort();
+    await stopped;
+    ready.resolve(true);
+    await assert.rejects(session, { name: 'AbortError', code: 'ABORT_ERR', exitCode: 130 });
   } finally {
+    ready.resolve(false);
     restoreV8Coverage();
-    if (pid && pidAlive(pid)) {
-      try {
-        process.kill(pid, 'SIGKILL');
-      } catch {}
-    }
+    if (child && child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
   }
 });
 
 test('#366 spawnHeadlessRemoteProcess --http returns only once the listener accepts connections', async () => {
-  const desc = await spawnHeadlessRemoteProcess({ http: true, skipInitialRefresh: true, timeoutMs: HEADLESS_READY_MS });
+  const desc = await startHeadlessHttp();
   const target = { transport: 'http', url: desc.httpUrl, token: desc.token };
   try {
     assert.ok(desc.httpUrl, 'descriptor carries the HTTP URL');
