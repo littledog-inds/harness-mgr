@@ -209,7 +209,10 @@ export async function exerciseUpgrade(item, opts = {}) {
   const { source, name } = spec;
   const useGit = source === 'skill' && initial.status === 'failed' && initial.reason === 'registry-http';
   if (initial.status !== 'resolved' && !useGit) return { id, ...initial };
-  const base = { id, source };
+  const reportBase = (pin) => pin.status === 'resolved'
+    ? { id, source, prior: pin.prior, current: pin.current, age: pin.age }
+    : { id, source };
+  let base = reportBase(initial);
   let coverage = 'failed-downlevel-install';
   let exitCode;
   let diagnostic;
@@ -266,11 +269,11 @@ export async function exerciseUpgrade(item, opts = {}) {
       signal?.throwIfAborted();
       if (refs.stdout.length >= MAX_CAPTURE_BYTES) return fail('invalid-metadata');
       pin = resolveSkillRefs(spec, refs.stdout, opts.maxAgeReleases);
+      base = reportBase(pin);
       stage = 'seed';
     }
     if (pin.status !== 'resolved') return { id, ...pin };
-    const { prior, current, age } = pin;
-    Object.assign(base, { prior, current, age });
+    const { prior, current } = pin;
     const tags = new Map();
     const installTag = (version) => {
       const selection = item.skillSelector ? ['--skill', item.skillSelector] : ['--all'];

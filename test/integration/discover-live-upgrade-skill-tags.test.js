@@ -107,3 +107,20 @@ test('#1517 a cancelled or truncated lookup cannot start a checkout', async () =
     assert.equal(fs.existsSync(root), false);
   }
 });
+
+test('#1517 an early stop after API resolution keeps the version range in the failure report', async () => {
+  const controller = new AbortController();
+  const metadata = Promise.withResolvers();
+  const started = Promise.withResolvers();
+  const pending = exerciseUpgrade(item, {
+    signal: controller.signal,
+    fetchImpl: async () => ({ ok: true, json() { started.resolve(); return metadata.promise; } }),
+  });
+  await started.promise;
+  controller.abort();
+  metadata.resolve([{ name: 'v1.0.0' }, { name: 'v2.0.0' }]);
+  const result = await pending;
+  assert.equal(result.status, 'failed');
+  assert.equal(result.reason, 'cancelled');
+  assert.deepEqual([result.prior, result.current, result.age], ['1.0.0', '2.0.0', 1]);
+});
