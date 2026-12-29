@@ -14,6 +14,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 
+import { buildSafeCmdBatchArgs, resolveWindowsCmdExe, resolveWindowsPowerShellExe } from '../src/updater.js';
 import { writeFileAtomic } from '../src/fs-safe.js';
 import { IS_WSL } from '../src/platform.js';
 import { isConfinedToSandbox } from '../src/sandbox-probes.js';
@@ -49,6 +50,21 @@ import {
 const REPO_ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const HM_BIN = path.join(REPO_ROOT, 'bin', 'hm.js');
 const IS_WIN = process.platform === 'win32';
+/** @param {string} file @param {string[]} args @param {Record<string,string>} env @param {string} platform */
+export function executableInvocation(file, args, env, platform) {
+  if (platform === 'win32' && /\.(cmd|bat)$/i.test(file)) {
+    const cmd = resolveWindowsCmdExe({ env });
+    if (!cmd || [file, ...args].some((a) => /[%!"\r\n]/.test(a))) throw new Error('Unsafe Windows batch path');
+    return { command: cmd, args: buildSafeCmdBatchArgs(file, args), windowsVerbatimArguments: true };
+  }
+  if (platform === 'win32' && /\.ps1$/i.test(file)) {
+    const ps = resolveWindowsPowerShellExe({ env });
+    if (!ps) throw new Error('No trusted PowerShell');
+    return { command: ps, args: ['-NoProfile', '-NonInteractive', '-File', file, ...args] };
+  }
+  return { command: file, args };
+}
+
 export const MAX_CAPTURE_BYTES = 2 * 1024 * 1024;
 const LOOKUP_TIMEOUT_MS = 30_000;
 const STATUS_TIMEOUT_MS = 60_000;
@@ -364,6 +380,16 @@ async function ensurePosixTreeTerminated(tree, graceMs) {
   }
 }
 
+/** @param {ReturnType<typeof spawn>} child */
+function killWindowsChild(child) {
+  if (child.exitCode !== null || child.signalCode !== null || child.killed) return;
+  try {
+    child.kill();
+  } catch {
+    // The target can exit between taskkill and the direct fallback.
+  }
+}
+
 /**
  * Terminate a child process and its descendants cleanly on timeout or interrupt.
  * On POSIX, `SIGTERM` is sent first when `graceful` is true so `hm`'s signal handler can cancel
@@ -384,12 +410,9 @@ function killProcessTree(child, { graceful = false, tracked = null } = {}) {
       shell: false,
       windowsHide: true,
       stdio: 'ignore',
-    }).on('error', () => {
-      try {
-        child.kill();
-      } catch {
-        // Ignore if child already exited.
-      }
+      timeout: TERM_GRACE_MS,
+    }).once('error', () => killWindowsChild(child)).once('exit', (code) => {
+      if (code !== 0) killWindowsChild(child);
     });
     return;
   }
@@ -417,10 +440,10 @@ function killProcessTree(child, { graceful = false, tracked = null } = {}) {
  *
  * @param {string} command
  * @param {string[]} args
- * @param {{ env: Record<string, string | undefined>, cwd: string, timeoutMs: number, termGraceMs?: number, windowsVerbatimArguments?: boolean }} opts
+ * @param {{ env: Record<string, string | undefined>, cwd: string, timeoutMs: number, termGraceMs?: number, windowsVerbatimArguments?: boolean, signal?: AbortSignal }} opts
  * @returns {Promise<{ code: number, stdout: string, stderr: string, timedOut: boolean, json: any }>}
  */
-export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs = TERM_GRACE_MS, windowsVerbatimArguments = false }) {
+export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs = TERM_GRACE_MS, windowsVerbatimArguments = false, signal }) {
   return new Promise((resolve) => {
     let stdout = '';
     let stderr = '';
@@ -438,10 +461,13 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
     /** @type {ReturnType<typeof spawn> | null} */
     let child = null;
     let cleanupStarted = false;
+    let stopping = false;
+    const abort = () => stop(false);
 
     const finish = (code, extraErr = '') => {
       if (settled) return;
       settled = true;
+      signal?.removeEventListener('abort', abort);
       if (timer) clearTimeout(timer);
       if (graceTimer) clearTimeout(graceTimer);
       if (exitCloseTimer) clearTimeout(exitCloseTimer);
@@ -463,7 +489,7 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
         clearTimeout(exitCloseTimer);
         exitCloseTimer = null;
       }
-      if (timedOut && !IS_WIN) {
+      if (stopping && !IS_WIN) {
         if (graceTimer) {
           clearTimeout(graceTimer);
           graceTimer = null;
@@ -489,6 +515,7 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
     };
 
     try {
+      if (signal?.aborted) return finish(-1);
       child = spawn(command, args, {
         cwd,
         env,
@@ -511,10 +538,15 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
     });
     child.stdin?.end();
 
-    timer = setTimeout(() => {
-      timedOut = true;
+    function stop(timeout) {
+      if (settled || cleanupStarted || stopping) return;
+      stopping = true;
+      timedOut = timeout;
+      if (timer) clearTimeout(timer);
       if (IS_WIN) {
         killProcessTree(child, { graceful: false });
+        // Keep a direct fallback until the child exits, even if taskkill reports success.
+        graceTimer = setTimeout(() => killWindowsChild(child), termGraceMs);
         return;
       }
       // Snapshot descendant PIDs/PGIDs before SIGTERM so reparented detached installers stay tracked.
@@ -524,7 +556,9 @@ export function runSubprocess(command, args, { env, cwd, timeoutMs, termGraceMs 
       graceTimer = setTimeout(() => {
         killProcessTree(child, { graceful: false, tracked: trackedDescendants });
       }, termGraceMs);
-    }, timeoutMs);
+    }
+    timer = setTimeout(() => stop(true), timeoutMs);
+    signal?.addEventListener('abort', abort, { once: true });
 
     child.once('error', (err) => finish(-1, String(err?.message || err)));
     child.once('exit', (code) => {

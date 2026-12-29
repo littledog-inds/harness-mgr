@@ -37,10 +37,12 @@ export function diagnosticCode(result) {
 
 function event(row) {
   const reason = reasons.has(row.reason) ? row.reason : 'unknown-error';
+  const http = reason.startsWith('registry-') && Number.isInteger(row.httpStatus) &&
+    row.httpStatus >= 400 && row.httpStatus <= 599 ? ' http=' + row.httpStatus : '';
   const exit = Number.isInteger(row.exitCode) ? ' exit=' + row.exitCode : '';
   const fallback = row.reinstallVerified === true ? ' reinstall=verified' : '';
   const code = diagnostics.has(row.diagnostic) ? ' code=' + row.diagnostic : '';
-  return reason + exit + code + fallback;
+  return reason + http + exit + code + fallback;
 }
 
 export function upgradeReport(meta) {

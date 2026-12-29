@@ -211,6 +211,12 @@ Marking a PR Ready (`ready_for_review`) does not restart CI or cancel an active 
 
 The main ruleset requires `CI Gate`, `Dependency Review & Zero-Dep Guard`, and native CodeQL scanning. Merge Queue requests fresh CI and Dependency Review checks on the merge commit via `merge_group: checks_requested`. The separate `pr-ac-gate` job runs on PR events. Its workflow refreshes the PR comment after CI completes. It is not a required queue check.
 
+If `pr-ac-gate` reports `lifecycle=FAIL`, read **Lifecycle checks** in the PR comment. For each linked issue that fails triage:
+
+1. Check the issue's [type, priority, and effort labels](../CONTRIBUTING.md#labels-and-release-notes).
+2. Assign an open milestone if the repository has one.
+3. Check that `triage: needed` is gone before you update the PR. An issue label change alone does not trigger the PR gate.
+
 **Priority over queued drafts.** These workflows run `yield-draft-ci` on `ubuntu-slim` in parallel with other jobs.
 
 - `ci.yml` runs it for each `merge_group` and for non-draft PRs from `release/*` or `chore/release-*` branches in the same repository.
@@ -301,7 +307,8 @@ Without a command, `hm status` cannot detect the utility for an upgrade.
 
 For MCPs and LSPs, the runner checks the sandbox configuration and package launchers.
 The sandbox blocks LSP version probes. For uv language servers, the runner caches the version from `uv pip show` against the launcher signature.
-For skill packs, the runner uses `git ls-remote` if the GitHub tags API returns an HTTP error.
+If the GitHub tags API rate-limits a skill lookup or returns a server error, the runner checks public tags with `git ls-remote`.
+The Git check uses the time left in the 30-second lookup limit. If both checks fail, the report includes the HTTP status.
 If neither release contains a `SKILL.md` file, the runner reports `unpinnable` with reason `no-skill-manifests`.
 If either release contains a `SKILL.md` file, both releases must contain every catalog skill.
 The runner compares the catalog skills in both skill directories with the files at each release tag.
