@@ -128,7 +128,7 @@ test('#1179: pr-ac-gate.yml separates PR and CI-refresh concurrency queues, runs
   assert.match(prGateBlock, /if: github\.event_name == 'pull_request'/);
   assert.match(
     prGateBlock,
-    /uses: littledog-inds\/\.github\/\.github\/workflows\/pr-ac-gate-reusable\.yml@[0-9a-f]{40} # v\d+\.\d+\.\d+/m,
+    /uses: littledog-inds\/\.github\/\.github\/workflows\/pr-ac-gate-reusable\.yml@[0-9a-f]{40} # (?:v\d+\.\d+\.\d+|zizmor: ignore\[ref-version-mismatch\] \S)/m,
   );
   assert.match(prGateBlock, /enforce_lifecycle: true/);
   assert.match(prGateBlock, /enforce_ac: false/);
@@ -165,7 +165,7 @@ test('#1179: pr-ac-gate.yml separates PR and CI-refresh concurrency queues, runs
   assert.match(refreshBlock, /cancel-in-progress: false/);
   assert.match(
     refreshBlock,
-    /uses: littledog-inds\/\.github\/\.github\/workflows\/pr-ac-gate-reusable\.yml@[0-9a-f]{40} # v\d+\.\d+\.\d+/m,
+    /uses: littledog-inds\/\.github\/\.github\/workflows\/pr-ac-gate-reusable\.yml@[0-9a-f]{40} # (?:v\d+\.\d+\.\d+|zizmor: ignore\[ref-version-mismatch\] \S)/m,
   );
 
   // docs/ci.md documents the CI completion refresh and pending-CI reconciliation.

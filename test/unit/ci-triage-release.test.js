@@ -166,13 +166,13 @@ test('AI triage sends single-issue and sweep runs to matching pinned helper with
 });
 
 for (const job of ['triage', 'sweep']) {
-  test(`#1443: ${job} uses Jev first and keeps GitHub Models as fallback`, () => {
+  test(`#1443: ${job} uses Jev and no longer asks for the retired GitHub Models`, () => {
     const block = workflow.split(`\n  ${job}:\n`)[1].split(/\n  [\w-]+:/)[0];
     const [call, options] = block.split('\n    with:\n');
     const [inputs, secrets] = options.split('\n    secrets:\n');
-    assert.match(call, /^      models: read$/m);
+    assert.doesNotMatch(call, /^\s+models:/m);
     assert.match(inputs, /^      jev_mode: 'primary'$/m);
-    assert.match(inputs, /^      model: 'openai\/gpt-4\.1-mini'$/m);
+    assert.doesNotMatch(inputs, /^\s+model:/m);
     assert.equal(secrets?.trimEnd(), '      typesafe_api_key: ${{ secrets.TYPESAFE_API_KEY }}');
   });
 }

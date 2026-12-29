@@ -17,16 +17,13 @@ jobs:
   pr-ac-gate:
     if: github.event_name == 'pull_request'
     permissions:
-      checks: read
       contents: read
       issues: read
       pull-requests: write
-      statuses: read
-      models: read
-    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
+    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb # zizmor: ignore[ref-version-mismatch] untagged commit without GitHub Models
     with:
       pr_number: ${{ format('{0}', github.event.pull_request.number) }}
-      helper_ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
+      helper_ref: 'c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb'
       enforce_lifecycle: true
       enforce_ac: false
     secrets:
@@ -55,7 +52,6 @@ jobs:
       checks: read
       contents: read
       issues: read
-      models: read
       pull-requests: write
       statuses: read
     steps:
@@ -80,7 +76,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           repository: littledog-inds/.github
-          ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
+          ref: 'c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb'
           path: .ac-gate-kit
           persist-credentials: false
 
@@ -159,16 +155,13 @@ jobs:
       group: pr-ac-gate-comment-${{ github.repository }}-${{ github.event.workflow_run.pull_requests[0].number }}
       cancel-in-progress: false
     permissions:
-      checks: read
       contents: read
       issues: read
       pull-requests: write
-      statuses: read
-      models: read
-    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@236fc311fa15b9266bb4808128b590b7fdc03923 # v1.2.2
+    uses: littledog-inds/.github/.github/workflows/pr-ac-gate-reusable.yml@c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb # zizmor: ignore[ref-version-mismatch] untagged commit without GitHub Models
     with:
       pr_number: ${{ format('{0}', github.event.workflow_run.pull_requests[0].number) }}
-      helper_ref: '236fc311fa15b9266bb4808128b590b7fdc03923'
+      helper_ref: 'c48b7b5c3eb1c355d8cbec75ffbc03d03e6cccbb'
       enforce_lifecycle: true
       enforce_ac: false
     secrets:
