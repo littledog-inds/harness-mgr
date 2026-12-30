@@ -4,6 +4,7 @@ import { getCacheDir, IS_WIN } from './platform.js';
 import { readCacheWipeMarkerState, withCacheWipeLockAsync, writeFileAtomic } from './fs-safe.js';
 import { prepareCoordParentAsync } from './coord-parents.js';
 import { isPlainObject, jsonDeepEqual } from './json-equal.js';
+import { compareSemverSafe as compareSemver, validNpmVersion } from './semver.js';
 import { getMinimalUserAgent } from './app-version.js';
 import {
   createLinkedTimeoutController,
@@ -18,7 +19,7 @@ import {
   setConfigUseGithubToken,
 } from './net.js';
 
-export { setConfigUseGithubToken, getConfigUseGithubToken, isGithubAuthEnabled, getGithubAuthOverrideReason };
+export { compareSemver, setConfigUseGithubToken, getConfigUseGithubToken, isGithubAuthEnabled, getGithubAuthOverrideReason };
 
 const CACHE_TTL_MS = 10 * 60 * 1000; // 10 minutes
 const STARS_TTL_MS = 6 * 60 * 60 * 1000; // 6 hours
@@ -122,6 +123,8 @@ function sanitizeNonNegFinite(val, maxVal = Number.MAX_SAFE_INTEGER) {
 
 function sanitizeVersionValue(val) {
   if (typeof val !== 'string') return null;
+  // Registry and cache reads must compare the same complete prerelease identifiers.
+  if (val.length > 64 && validNpmVersion(val)) return val;
   const clean = sanitizeSingleLine(val, 64);
   if (!clean) return null;
   const lower = clean.toLowerCase();
@@ -727,54 +730,6 @@ export function recordBinaryVersionCache(entries, opts = {}) {
     writeVersionCache(cache, opts);
   }
   return cache;
-}
-
-/**
- * Parse semver "major.minor.patch[-prerelease]" for comparison.
- */
-function parseSemver(ver) {
-  if (!ver || typeof ver !== 'string') return null;
-  const clean = ver.trim().replace(/^v/i, '');
-  const m = clean.match(/^(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.-]+))?/);
-  if (!m) return null;
-  return {
-    major: Number(m[1]),
-    minor: Number(m[2]),
-    patch: Number(m[3]),
-    pre: m[4] || null,
-  };
-}
-
-/**
- * Compare two semver strings: returns -1 if a < b, 0 if equal, 1 if a > b, null if uncomparable.
- */
-export function compareSemver(a, b) {
-  const pa = parseSemver(a);
-  const pb = parseSemver(b);
-  if (!pa || !pb) return null;
-  if (pa.major !== pb.major) return pa.major < pb.major ? -1 : 1;
-  if (pa.minor !== pb.minor) return pa.minor < pb.minor ? -1 : 1;
-  if (pa.patch !== pb.patch) return pa.patch < pb.patch ? -1 : 1;
-  if (pa.pre === pb.pre) return 0;
-  if (!pa.pre) return 1; // release > prerelease
-  if (!pb.pre) return -1;
-  // SemVer 2.0 prerelease comparison: compare dot-separated identifiers numerically when both are digits
-  const aParts = pa.pre.split('.');
-  const bParts = pb.pre.split('.');
-  const len = Math.max(aParts.length, bParts.length);
-  for (let i = 0; i < len; i++) {
-    if (i >= aParts.length) return -1;
-    if (i >= bParts.length) return 1;
-    const ai = aParts[i];
-    const bi = bParts[i];
-    if (ai === bi) continue;
-    const aNum = /^\d+$/.test(ai);
-    const bNum = /^\d+$/.test(bi);
-    if (aNum && bNum) return Number(ai) < Number(bi) ? -1 : 1;
-    if (aNum !== bNum) return aNum ? -1 : 1; // numeric identifiers have lower precedence than non-numeric
-    return ai < bi ? -1 : 1;
-  }
-  return 0;
 }
 
 function getSourceCacheKey(source) {
